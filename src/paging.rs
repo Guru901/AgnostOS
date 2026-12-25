@@ -10,7 +10,10 @@ use spin::{Mutex, Once};
 use x86_64::{
     PhysAddr, VirtAddr,
     instructions::tlb,
-    registers::control::{Cr3, Cr3Flags},
+    registers::{
+        control::{Cr0, Cr0Flags, Cr3, Cr3Flags},
+        model_specific::{Efer, EferFlags},
+    },
     structures::paging::{
         FrameAllocator, Mapper, OffsetPageTable, Page, PageTable, PageTableFlags, PageTableIndex,
         PhysFrame, RecursivePageTable, Size4KiB,
@@ -145,6 +148,8 @@ pub enum PagingError {
     Frame(frame::FrameError),
     MemoryMap(memory::MemoryMapError),
     AddressTooLarge,
+    InvalidImage,
+    InvalidImageSection,
     InvalidPageTableSize,
     MappingFailed,
     UnmappingFailed,
@@ -365,6 +370,187 @@ fn map_range(start: u64, length: u64, flags: PageTableFlags) -> Result<(), Pagin
     Ok(())
 }
 
+const MAX_PE_SECTIONS: usize = 96;
+const PE_SECTION_EXECUTE: u32 = 0x2000_0000;
+const PE_SECTION_WRITE: u32 = 0x8000_0000;
+const PE_SECTION_HEADER_SIZE: usize = 40;
+
+#[derive(Clone, Copy)]
+struct PeSection {
+    virtual_address: u64,
+    mapped_length: u64,
+    flags: PageTableFlags,
+}
+
+fn read_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let end = offset.checked_add(2)?;
+    Some(u16::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
+fn read_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    let end = offset.checked_add(4)?;
+    Some(u32::from_le_bytes(bytes.get(offset..end)?.try_into().ok()?))
+}
+
+fn page_rounded_length(length: u64) -> Option<u64> {
+    length
+        .checked_add(PAGE_SIZE - 1)
+        .map(|rounded| rounded & !(PAGE_SIZE - 1))
+}
+
+fn pe_section(
+    bytes: &[u8],
+    section_table: usize,
+    index: usize,
+) -> Result<Option<PeSection>, PagingError> {
+    let offset = section_table
+        .checked_add(
+            index
+                .checked_mul(PE_SECTION_HEADER_SIZE)
+                .ok_or(PagingError::InvalidImage)?,
+        )
+        .ok_or(PagingError::InvalidImage)?;
+    let end = offset
+        .checked_add(PE_SECTION_HEADER_SIZE)
+        .ok_or(PagingError::InvalidImage)?;
+    if end > bytes.len() {
+        return Err(PagingError::InvalidImage);
+    }
+
+    let virtual_size = u64::from(read_u32(bytes, offset + 8).ok_or(PagingError::InvalidImage)?);
+    let virtual_address = u64::from(read_u32(bytes, offset + 12).ok_or(PagingError::InvalidImage)?);
+    let raw_size = u64::from(read_u32(bytes, offset + 16).ok_or(PagingError::InvalidImage)?);
+    let characteristics = read_u32(bytes, offset + 36).ok_or(PagingError::InvalidImage)?;
+    let section_length = virtual_size.max(raw_size);
+    if section_length == 0 {
+        return Ok(None);
+    }
+    let mapped_length =
+        page_rounded_length(section_length).ok_or(PagingError::InvalidImageSection)?;
+    let executable = characteristics & PE_SECTION_EXECUTE != 0;
+    let writable = characteristics & PE_SECTION_WRITE != 0;
+    if executable && writable {
+        return Err(PagingError::InvalidImageSection);
+    }
+
+    let mut flags = PageTableFlags::PRESENT;
+    if writable {
+        flags |= PageTableFlags::WRITABLE;
+    }
+    if !executable {
+        flags |= PageTableFlags::NO_EXECUTE;
+    }
+    Ok(Some(PeSection {
+        virtual_address,
+        mapped_length,
+        flags,
+    }))
+}
+
+/// Maps PE headers read-only/NX and each section using its COFF permissions.
+fn map_kernel_image(kernel_image: (usize, usize)) -> Result<(), PagingError> {
+    let (base, image_size) = kernel_image;
+    if base == 0 || image_size < 0x40 || !(base as u64).is_multiple_of(PAGE_SIZE) {
+        return Err(PagingError::InvalidImage);
+    }
+    // Parse and validate everything into owned metadata before changing the
+    // mappings. In particular, do not keep a shared image slice alive while
+    // map_range may write page-table storage located inside the image.
+    let (headers_length, sections) = {
+        // SAFETY: UEFI reports this as the loaded image range, readable until
+        // paging is activated. All accesses below are bounds-checked.
+        let bytes = unsafe { core::slice::from_raw_parts(base as *const u8, image_size) };
+        if read_u16(bytes, 0) != Some(0x5a4d) {
+            return Err(PagingError::InvalidImage);
+        }
+        let pe_offset = usize::try_from(read_u32(bytes, 0x3c).ok_or(PagingError::InvalidImage)?)
+            .map_err(|_| PagingError::InvalidImage)?;
+        if read_u32(bytes, pe_offset) != Some(0x0000_4550) {
+            return Err(PagingError::InvalidImage);
+        }
+
+        let coff = pe_offset.checked_add(4).ok_or(PagingError::InvalidImage)?;
+        let section_count =
+            usize::from(read_u16(bytes, coff + 2).ok_or(PagingError::InvalidImage)?);
+        let optional_size =
+            usize::from(read_u16(bytes, coff + 16).ok_or(PagingError::InvalidImage)?);
+        if section_count == 0 || section_count > MAX_PE_SECTIONS || optional_size < 64 {
+            return Err(PagingError::InvalidImage);
+        }
+        let optional = coff.checked_add(20).ok_or(PagingError::InvalidImage)?;
+        let section_table = optional
+            .checked_add(optional_size)
+            .ok_or(PagingError::InvalidImage)?;
+        if read_u16(bytes, optional) != Some(0x020b) {
+            return Err(PagingError::InvalidImage);
+        }
+        let section_alignment =
+            u64::from(read_u32(bytes, optional + 32).ok_or(PagingError::InvalidImage)?);
+        let size_of_image =
+            u64::from(read_u32(bytes, optional + 56).ok_or(PagingError::InvalidImage)?);
+        let size_of_headers =
+            u64::from(read_u32(bytes, optional + 60).ok_or(PagingError::InvalidImage)?);
+        if section_alignment < PAGE_SIZE
+            || !section_alignment.is_multiple_of(PAGE_SIZE)
+            || size_of_image == 0
+            || size_of_image > image_size as u64
+            || size_of_headers == 0
+            || size_of_headers > size_of_image
+        {
+            return Err(PagingError::InvalidImage);
+        }
+        let headers_length = page_rounded_length(size_of_headers).ok_or(PagingError::InvalidImage)?;
+        if headers_length > size_of_image {
+            return Err(PagingError::InvalidImage);
+        }
+
+        let mut sections: [Option<PeSection>; MAX_PE_SECTIONS] = [None; MAX_PE_SECTIONS];
+        // Validate and copy the complete layout before installing mappings.
+        for index in 0..section_count {
+            let Some(section) = pe_section(bytes, section_table, index)? else {
+                continue;
+            };
+            let section_end = section
+                .virtual_address
+                .checked_add(section.mapped_length)
+                .ok_or(PagingError::InvalidImageSection)?;
+            if !section.virtual_address.is_multiple_of(section_alignment)
+                || section.virtual_address < headers_length
+                || section_end > size_of_image
+            {
+                return Err(PagingError::InvalidImageSection);
+            }
+            for previous in sections[..index].iter().flatten() {
+                let previous_end = previous
+                    .virtual_address
+                    .checked_add(previous.mapped_length)
+                    .ok_or(PagingError::InvalidImageSection)?;
+                if section.virtual_address < previous_end
+                    && previous.virtual_address < section_end
+                {
+                    return Err(PagingError::InvalidImageSection);
+                }
+            }
+            sections[index] = Some(section);
+        }
+        (headers_length, sections)
+    };
+
+    let base = base as u64;
+    map_range(
+        base,
+        headers_length,
+        PageTableFlags::PRESENT | PageTableFlags::NO_EXECUTE,
+    )?;
+    for section in sections.into_iter().flatten() {
+        let virtual_address = base
+            .checked_add(section.virtual_address)
+            .ok_or(PagingError::InvalidImageSection)?;
+        map_range(virtual_address, section.mapped_length, section.flags)?;
+    }
+    Ok(())
+}
+
 /// Builds the live identity mappings and activates the owned root in CR3.
 pub fn initialize(
     framebuffer: (usize, usize),
@@ -394,15 +580,7 @@ pub fn initialize(
     // map can contain very large device/ACPI/runtime descriptors; those stay
     // physically reserved and are mapped on demand by `map_page` instead of
     // making CR3 activation depend on their size.
-    let image_start = kernel_image.0 as u64 & !(PAGE_SIZE - 1);
-    let image_end = (kernel_image.0 as u64)
-        .checked_add(kernel_image.1 as u64)
-        .ok_or(PagingError::AddressTooLarge)?;
-    map_range(
-        image_start,
-        image_end.saturating_sub(image_start),
-        PageTableFlags::PRESENT | PageTableFlags::WRITABLE,
-    )?;
+    map_kernel_image(kernel_image)?;
 
     let heap_start = crate::HEAP_START.load(Ordering::Relaxed) as u64;
     let heap_size = crate::HEAP_SIZE.load(Ordering::Relaxed) as u64;
@@ -451,6 +629,18 @@ pub fn initialize(
     let root_frame = PhysFrame::<Size4KiB>::containing_address(PhysAddr::new(address));
     // SAFETY: all live kernel addresses are identity mapped and the recursive
     // entry makes page-table metadata reachable after this write.
+    // Make NX page-table bits active before loading the new hierarchy.
+    let mut efer = Efer::read();
+    efer.insert(EferFlags::NO_EXECUTE_ENABLE);
+    // SAFETY: this preserves existing EFER flags and enables NX support used
+    // by every non-executable mapping created above.
+    unsafe { Efer::write(efer) };
+    // Make supervisor writes obey read-only page permissions as well.
+    let mut cr0 = Cr0::read();
+    cr0.insert(Cr0Flags::WRITE_PROTECT);
+    // SAFETY: this preserves all current CR0 settings and only enables write
+    // protection, which is required for the image's read-only sections.
+    unsafe { Cr0::write(cr0) };
     unsafe { Cr3::write(root_frame, Cr3Flags::empty()) };
     PAGING_ACTIVE.store(true, Ordering::Release);
     tlb::flush_all();
