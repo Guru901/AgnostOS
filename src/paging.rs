@@ -453,80 +453,88 @@ fn map_kernel_image(kernel_image: (usize, usize)) -> Result<(), PagingError> {
     if base == 0 || image_size < 0x40 || !(base as u64).is_multiple_of(PAGE_SIZE) {
         return Err(PagingError::InvalidImage);
     }
-    // SAFETY: UEFI reports this as the loaded image range, which remains
-    // readable until paging is activated. All accesses below are bounds-checked.
-    let bytes = unsafe { core::slice::from_raw_parts(base as *const u8, image_size) };
-    if read_u16(bytes, 0) != Some(0x5a4d) {
-        return Err(PagingError::InvalidImage);
-    }
-    let pe_offset = usize::try_from(read_u32(bytes, 0x3c).ok_or(PagingError::InvalidImage)?)
-        .map_err(|_| PagingError::InvalidImage)?;
-    if read_u32(bytes, pe_offset) != Some(0x0000_4550) {
-        return Err(PagingError::InvalidImage);
-    }
-
-    let coff = pe_offset.checked_add(4).ok_or(PagingError::InvalidImage)?;
-    let section_count = usize::from(read_u16(bytes, coff + 2).ok_or(PagingError::InvalidImage)?);
-    let optional_size = usize::from(read_u16(bytes, coff + 16).ok_or(PagingError::InvalidImage)?);
-    if section_count == 0 || section_count > MAX_PE_SECTIONS || optional_size < 64 {
-        return Err(PagingError::InvalidImage);
-    }
-    let optional = coff.checked_add(20).ok_or(PagingError::InvalidImage)?;
-    let section_table = optional
-        .checked_add(optional_size)
-        .ok_or(PagingError::InvalidImage)?;
-    if read_u16(bytes, optional) != Some(0x020b) {
-        return Err(PagingError::InvalidImage);
-    }
-    let section_alignment =
-        u64::from(read_u32(bytes, optional + 32).ok_or(PagingError::InvalidImage)?);
-    let size_of_image = u64::from(read_u32(bytes, optional + 56).ok_or(PagingError::InvalidImage)?);
-    let size_of_headers =
-        u64::from(read_u32(bytes, optional + 60).ok_or(PagingError::InvalidImage)?);
-    if section_alignment < PAGE_SIZE
-        || !section_alignment.is_multiple_of(PAGE_SIZE)
-        || size_of_image == 0
-        || size_of_image > image_size as u64
-        || size_of_headers == 0
-        || size_of_headers > size_of_image
-    {
-        return Err(PagingError::InvalidImage);
-    }
-    let headers_length = page_rounded_length(size_of_headers).ok_or(PagingError::InvalidImage)?;
-    if headers_length > size_of_image {
-        return Err(PagingError::InvalidImage);
-    }
-
-    // Validate the complete layout before installing any image mappings. PE
-    // section boundaries must be page-aligned so distinct permissions never
-    // need to be combined on one hardware page.
-    for index in 0..section_count {
-        let Some(section) = pe_section(bytes, section_table, index)? else {
-            continue;
-        };
-        let section_end = section
-            .virtual_address
-            .checked_add(section.mapped_length)
-            .ok_or(PagingError::InvalidImageSection)?;
-        if !section.virtual_address.is_multiple_of(section_alignment)
-            || section.virtual_address < headers_length
-            || section_end > size_of_image
-        {
-            return Err(PagingError::InvalidImageSection);
+    // Parse and validate everything into owned metadata before changing the
+    // mappings. In particular, do not keep a shared image slice alive while
+    // map_range may write page-table storage located inside the image.
+    let (headers_length, sections) = {
+        // SAFETY: UEFI reports this as the loaded image range, readable until
+        // paging is activated. All accesses below are bounds-checked.
+        let bytes = unsafe { core::slice::from_raw_parts(base as *const u8, image_size) };
+        if read_u16(bytes, 0) != Some(0x5a4d) {
+            return Err(PagingError::InvalidImage);
         }
-        for previous_index in 0..index {
-            let Some(previous) = pe_section(bytes, section_table, previous_index)? else {
+        let pe_offset = usize::try_from(read_u32(bytes, 0x3c).ok_or(PagingError::InvalidImage)?)
+            .map_err(|_| PagingError::InvalidImage)?;
+        if read_u32(bytes, pe_offset) != Some(0x0000_4550) {
+            return Err(PagingError::InvalidImage);
+        }
+
+        let coff = pe_offset.checked_add(4).ok_or(PagingError::InvalidImage)?;
+        let section_count =
+            usize::from(read_u16(bytes, coff + 2).ok_or(PagingError::InvalidImage)?);
+        let optional_size =
+            usize::from(read_u16(bytes, coff + 16).ok_or(PagingError::InvalidImage)?);
+        if section_count == 0 || section_count > MAX_PE_SECTIONS || optional_size < 64 {
+            return Err(PagingError::InvalidImage);
+        }
+        let optional = coff.checked_add(20).ok_or(PagingError::InvalidImage)?;
+        let section_table = optional
+            .checked_add(optional_size)
+            .ok_or(PagingError::InvalidImage)?;
+        if read_u16(bytes, optional) != Some(0x020b) {
+            return Err(PagingError::InvalidImage);
+        }
+        let section_alignment =
+            u64::from(read_u32(bytes, optional + 32).ok_or(PagingError::InvalidImage)?);
+        let size_of_image =
+            u64::from(read_u32(bytes, optional + 56).ok_or(PagingError::InvalidImage)?);
+        let size_of_headers =
+            u64::from(read_u32(bytes, optional + 60).ok_or(PagingError::InvalidImage)?);
+        if section_alignment < PAGE_SIZE
+            || !section_alignment.is_multiple_of(PAGE_SIZE)
+            || size_of_image == 0
+            || size_of_image > image_size as u64
+            || size_of_headers == 0
+            || size_of_headers > size_of_image
+        {
+            return Err(PagingError::InvalidImage);
+        }
+        let headers_length = page_rounded_length(size_of_headers).ok_or(PagingError::InvalidImage)?;
+        if headers_length > size_of_image {
+            return Err(PagingError::InvalidImage);
+        }
+
+        let mut sections: [Option<PeSection>; MAX_PE_SECTIONS] = [None; MAX_PE_SECTIONS];
+        // Validate and copy the complete layout before installing mappings.
+        for index in 0..section_count {
+            let Some(section) = pe_section(bytes, section_table, index)? else {
                 continue;
             };
-            let previous_end = previous
+            let section_end = section
                 .virtual_address
-                .checked_add(previous.mapped_length)
+                .checked_add(section.mapped_length)
                 .ok_or(PagingError::InvalidImageSection)?;
-            if section.virtual_address < previous_end && previous.virtual_address < section_end {
+            if !section.virtual_address.is_multiple_of(section_alignment)
+                || section.virtual_address < headers_length
+                || section_end > size_of_image
+            {
                 return Err(PagingError::InvalidImageSection);
             }
+            for previous in sections[..index].iter().flatten() {
+                let previous_end = previous
+                    .virtual_address
+                    .checked_add(previous.mapped_length)
+                    .ok_or(PagingError::InvalidImageSection)?;
+                if section.virtual_address < previous_end
+                    && previous.virtual_address < section_end
+                {
+                    return Err(PagingError::InvalidImageSection);
+                }
+            }
+            sections[index] = Some(section);
         }
-    }
+        (headers_length, sections)
+    };
 
     let base = base as u64;
     map_range(
@@ -534,13 +542,11 @@ fn map_kernel_image(kernel_image: (usize, usize)) -> Result<(), PagingError> {
         headers_length,
         PageTableFlags::PRESENT | PageTableFlags::NO_EXECUTE,
     )?;
-    for index in 0..section_count {
-        if let Some(section) = pe_section(bytes, section_table, index)? {
-            let virtual_address = base
-                .checked_add(section.virtual_address)
-                .ok_or(PagingError::InvalidImageSection)?;
-            map_range(virtual_address, section.mapped_length, section.flags)?;
-        }
+    for section in sections.into_iter().flatten() {
+        let virtual_address = base
+            .checked_add(section.virtual_address)
+            .ok_or(PagingError::InvalidImageSection)?;
+        map_range(virtual_address, section.mapped_length, section.flags)?;
     }
     Ok(())
 }
