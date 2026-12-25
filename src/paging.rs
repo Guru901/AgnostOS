@@ -418,16 +418,15 @@ fn pe_section(
     }
 
     let virtual_size = u64::from(read_u32(bytes, offset + 8).ok_or(PagingError::InvalidImage)?);
-    let virtual_address =
-        u64::from(read_u32(bytes, offset + 12).ok_or(PagingError::InvalidImage)?);
+    let virtual_address = u64::from(read_u32(bytes, offset + 12).ok_or(PagingError::InvalidImage)?);
     let raw_size = u64::from(read_u32(bytes, offset + 16).ok_or(PagingError::InvalidImage)?);
     let characteristics = read_u32(bytes, offset + 36).ok_or(PagingError::InvalidImage)?;
     let section_length = virtual_size.max(raw_size);
     if section_length == 0 {
         return Ok(None);
     }
-    let mapped_length = page_rounded_length(section_length)
-        .ok_or(PagingError::InvalidImageSection)?;
+    let mapped_length =
+        page_rounded_length(section_length).ok_or(PagingError::InvalidImageSection)?;
     let executable = characteristics & PE_SECTION_EXECUTE != 0;
     let writable = characteristics & PE_SECTION_WRITE != 0;
     if executable && writable {
@@ -481,8 +480,7 @@ fn map_kernel_image(kernel_image: (usize, usize)) -> Result<(), PagingError> {
     }
     let section_alignment =
         u64::from(read_u32(bytes, optional + 32).ok_or(PagingError::InvalidImage)?);
-    let size_of_image =
-        u64::from(read_u32(bytes, optional + 56).ok_or(PagingError::InvalidImage)?);
+    let size_of_image = u64::from(read_u32(bytes, optional + 56).ok_or(PagingError::InvalidImage)?);
     let size_of_headers =
         u64::from(read_u32(bytes, optional + 60).ok_or(PagingError::InvalidImage)?);
     if section_alignment < PAGE_SIZE
@@ -494,8 +492,7 @@ fn map_kernel_image(kernel_image: (usize, usize)) -> Result<(), PagingError> {
     {
         return Err(PagingError::InvalidImage);
     }
-    let headers_length =
-        page_rounded_length(size_of_headers).ok_or(PagingError::InvalidImage)?;
+    let headers_length = page_rounded_length(size_of_headers).ok_or(PagingError::InvalidImage)?;
     if headers_length > size_of_image {
         return Err(PagingError::InvalidImage);
     }
