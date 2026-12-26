@@ -93,9 +93,8 @@ impl InterruptController for LegacyPic {
     fn enable_runtime(&self) {
         // SAFETY: these are the initialized legacy PIC data ports.
         unsafe {
-            // Enable only IRQ1 first. Timer and cascade IRQs are enabled
-            // after the input smoke path has proven keyboard delivery.
-            outb(0b1111_1101, MASTER_DATA);
+            // Timer and keyboard are available independently of mouse support.
+            outb(0b1111_1100, MASTER_DATA);
         }
     }
 
