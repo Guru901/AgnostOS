@@ -1,6 +1,7 @@
 //! Shell command parse-and-dispatch.
 //!
-//! Tokenization is whitespace-only. After the command token, tokens starting
+//! Filesystem paths support quoting and escaping. Other arguments use whitespace.
+//! After the command token, tokens starting
 //! with `-` are flags; the rest are positional arguments. Unrecognized names become
 //! [`parser::Command::Unknown`].
 
@@ -37,8 +38,12 @@ use parser::{Command, parse};
 /// "Unknown command" if the command is not recognized.
 pub(crate) fn run_command(command: &str) {
     let parsed = parse(command);
+    if parsed.syntax_error {
+        kprintln!("Invalid path syntax: unfinished quote or escape");
+        return;
+    }
     let flags = parsed.flags;
-    let args = parsed.args;
+    let args: alloc::vec::Vec<&str> = parsed.args.iter().map(|arg| arg.as_ref()).collect();
 
     match parsed.command {
         Command::Help => help(&args),
