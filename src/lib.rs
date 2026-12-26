@@ -33,6 +33,9 @@ macro_rules! kprintln {
 )]
 pub mod allocator;
 
+/// Shared read-only filesystem interface.
+pub mod vfs;
+
 /// Embedded read-only boot filesystem.
 pub mod bootfs;
 

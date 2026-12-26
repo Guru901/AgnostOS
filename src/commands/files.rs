@@ -1,4 +1,4 @@
-use crate::bootfs::{self, Error};
+use crate::vfs::{self, Error, FileType};
 use alloc::string::String;
 
 fn report(path: &str, error: Error) {
@@ -7,8 +7,9 @@ fn report(path: &str, error: Error) {
         Error::NotFound => "not found",
         Error::NotDirectory => "not a directory",
         Error::IsDirectory => "is a directory",
-        Error::InvalidArchive => "invalid boot archive",
-        Error::NotInitialized => "boot filesystem not initialized",
+        Error::Io => "I/O error",
+        Error::NotMounted => "no root filesystem mounted",
+        Error::AlreadyMounted => "root filesystem already mounted",
     };
     kprintln!("{path}: {message}");
 }
@@ -19,13 +20,13 @@ pub(super) fn ls(args: &[&str]) {
         return;
     }
     let path = args.first().copied().unwrap_or("/");
-    match bootfs::filesystem().and_then(|fs| fs.list(path)) {
+    match vfs::root().and_then(|fs| fs.list(path)) {
         Ok(entries) => {
-            for (name, directory) in entries {
-                if directory {
-                    kprintln!("{name}/");
+            for entry in entries {
+                if entry.file_type == FileType::Directory {
+                    kprintln!("{}/", entry.name);
                 } else {
-                    kprintln!("{name}");
+                    kprintln!("{}", entry.name);
                 }
             }
         }
@@ -38,9 +39,9 @@ pub(super) fn cat(args: &[&str]) {
         kprintln!("usage: cat <path>");
         return;
     };
-    match bootfs::filesystem().and_then(|fs| fs.read(path)) {
+    match vfs::root().and_then(|fs| fs.read(path)) {
         Ok(data) => {
-            let contents = String::from_utf8_lossy(data);
+            let contents = String::from_utf8_lossy(&data);
             kprint!("{contents}");
             if !contents.ends_with('\n') {
                 kprintln!();

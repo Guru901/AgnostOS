@@ -162,3 +162,12 @@ ls /docs
 cat /welcome.txt
 cat /docs/about.txt
 ```
+
+
+### Shared filesystem interface
+
+The kernel mounts bootfs as the root filesystem at startup. Shell commands use
+the `vfs::FileSystem` interface for reads and directory listings. The interface
+also exposes metadata with file type and byte size. Future read-only filesystem
+implementations can implement the same trait. This initial interface supports a
+single root mount.
