@@ -38,11 +38,6 @@ fn append_directory(root: &Path, directory: &Path, archive: &mut Vec<u8>) -> io:
             })
             .collect::<io::Result<Vec<_>>>()?
             .join("/");
-        let name = if kind.is_dir() {
-            format!("{name}")
-        } else {
-            name
-        };
         if name.len() > 100 {
             return Err(io::Error::other(format!(
                 "bootfs path exceeds 100 bytes: {name}"
