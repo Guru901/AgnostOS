@@ -17,6 +17,8 @@ pub(crate) enum Command {
     Unknown,
     Uptime,
     Ping,
+    Ls,
+    Cat,
 }
 
 /// Returns a command name only when `prefix` identifies exactly one command.
@@ -59,6 +61,8 @@ pub(crate) fn parse(input: &str) -> ParsedCommand<'_> {
         "shutdown" => Command::Shutdown,
         "uptime" => Command::Uptime,
         "ping" => Command::Ping,
+        "ls" => Command::Ls,
+        "cat" => Command::Cat,
         "" => Command::Empty,
         _ => Command::Unknown,
     };
@@ -88,6 +92,16 @@ mod tests {
         assert_eq!(parsed.command, Command::Font);
         assert_eq!(parsed.flags.as_slice(), ["--temporary"]);
         assert_eq!(parsed.args.as_slice(), ["24"]);
+    }
+
+    #[test]
+    fn parser_recognizes_filesystem_commands() {
+        let parsed = parse("cat /docs/about.txt");
+        assert_eq!(parsed.command, Command::Cat);
+        assert_eq!(parsed.args.as_slice(), ["/docs/about.txt"]);
+        assert_eq!(parse("ls").command, Command::Ls);
+        assert_eq!(complete_command("ca"), Some("cat"));
+        assert_eq!(complete_command("ls"), Some("ls"));
     }
 
     #[test]

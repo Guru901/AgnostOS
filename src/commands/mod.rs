@@ -4,6 +4,7 @@
 //! with `-` are flags; the rest are positional arguments. Unrecognized names become
 //! [`parser::Command::Unknown`].
 
+mod files;
 #[cfg_attr(
     feature = "profiling",
     agnostos_profile_macro::profiled_module("src/commands/help.rs")
@@ -60,6 +61,10 @@ pub(crate) fn run_command(command: &str) {
         Command::Uptime => kprintln!("{}", timer::uptime()),
         Command::Ping if flags.is_empty() => ping::ping(&args),
         Command::Ping => kprintln!("usage: ping <IPv4 address or hostname>"),
+        Command::Ls if flags.is_empty() => files::ls(&args),
+        Command::Cat if flags.is_empty() => files::cat(&args),
+        Command::Ls => kprintln!("usage: ls [path]"),
+        Command::Cat => kprintln!("usage: cat <path>"),
         Command::Empty => {}
         Command::Unknown => kprintln!("Unknown command"),
     }

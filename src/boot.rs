@@ -61,6 +61,10 @@ pub fn initialize() -> Status {
         fatal("page-table initialization failed", error);
     }
 
+    if let Err(error) = crate::bootfs::initialize() {
+        fatal("boot filesystem initialization failed", error);
+    }
+
     interrupts::init();
     #[cfg(feature = "input-smoke")]
     crate::input_smoke::ready();

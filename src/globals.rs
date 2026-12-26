@@ -36,8 +36,8 @@ pub(crate) static CURSOR_H: usize = 20;
 /// Names Tab-complete is allowed to match. Keep in sync with [`crate::commands`].
 pub(crate) mod command {
     pub(crate) const COMMAND_NAMES: &[&str] = &[
-        "about", "clear", "echo", "font", "help", "history", "meminfo", "ping", "shutdown",
-        "taskinfo", "uptime",
+        "about", "cat", "clear", "echo", "font", "help", "history", "ls", "meminfo", "ping",
+        "shutdown", "taskinfo", "uptime",
     ];
 }
 

@@ -12,8 +12,8 @@ trap 'rm -rf "$TEST_WORKDIR"' EXIT
 # UEFI target. Cargo discovers that configuration from the manifest's parent
 # directories, even when invoked from another working directory. Host tests
 # must therefore run from a clean copy that does not contain `.cargo`.
-cp "$PROJECT_ROOT/Cargo.toml" "$PROJECT_ROOT/Cargo.lock" "$TEST_WORKDIR/"
-cp -R "$PROJECT_ROOT/src" "$PROJECT_ROOT/tests" "$PROJECT_ROOT/profile-macro" "$TEST_WORKDIR/"
+cp "$PROJECT_ROOT/Cargo.toml" "$PROJECT_ROOT/Cargo.lock" "$PROJECT_ROOT/build.rs" "$TEST_WORKDIR/"
+cp -R "$PROJECT_ROOT/src" "$PROJECT_ROOT/tests" "$PROJECT_ROOT/profile-macro" "$PROJECT_ROOT/bootfs" "$TEST_WORKDIR/"
 
 if ! command -v cargo >/dev/null 2>&1; then
     echo "Error: cargo is not installed or is not in your PATH."

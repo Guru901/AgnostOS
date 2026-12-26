@@ -146,3 +146,19 @@ discuss the direction with the maintainers first.
 AgnostOS is licensed under the GNU General Public License v3.0 or later (GPL-3.0-or-later).
 
 See the [LICENSE](LICENSE) file for details.
+
+## Read-only boot filesystem
+
+The build script packages the contents of `bootfs/` into an uncompressed ustar
+archive and embeds the archive in the UEFI kernel executable. After heap
+initialization, the kernel unpacks it into a read-only in-memory filesystem.
+Add or edit files and directories under `bootfs/` and rebuild to include them.
+The packer supports regular files and directories with paths up to 100 bytes.
+No manifest edits are needed.
+
+```text
+ls
+ls /docs
+cat /welcome.txt
+cat /docs/about.txt
+```

@@ -33,6 +33,9 @@ macro_rules! kprintln {
 )]
 pub mod allocator;
 
+/// Embedded read-only boot filesystem.
+pub mod bootfs;
+
 /// Kernel-owned physical memory map and ownership classifications.
 #[cfg_attr(
     feature = "profiling",
