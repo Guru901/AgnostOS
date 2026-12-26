@@ -18,6 +18,8 @@ mouse = []
 # Emits IRQ-level input traces to QEMU's debug console.  This is deliberately
 # opt-in so production builds do not expose a debug I/O port.
 input-smoke = []
+# Reports returns from the shell's idle instruction to QEMU.
+idle-smoke = []
 # Boots directly into an invalid-opcode exception so QEMU can verify the
 # exception path without exposing fault triggers in normal builds.
 fault-smoke = []

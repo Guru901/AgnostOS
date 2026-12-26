@@ -173,24 +173,26 @@ pub fn init() -> ! {
             console::draw_cursor();
         }
 
-        // Prevent an input IRQ from arriving after the queue check but before
-        // `hlt`. `enable_and_hlt` executes `sti; hlt`, whose interrupt shadow
-        // makes the enable-and-sleep transition atomic for maskable IRQs.
-        crate::platform::disable_interrupts();
-        let input_queues_empty = keyboard::keyboard_queue_is_empty() && {
-            #[cfg(feature = "mouse")]
-            {
-                mouse::mouse_queue_is_empty()
-            }
-            #[cfg(not(feature = "mouse"))]
-            {
-                true
-            }
-        };
-        if input_queues_empty {
-            crate::platform::enable_and_hlt();
-        } else {
-            crate::platform::enable_interrupts();
+        // Check pending work with interrupts disabled. The platform uses
+        // `sti; hlt` to avoid missing an IRQ between the check and sleep.
+        let _slept = crate::platform::idle_unless(|| {
+            let mouse_pending = {
+                #[cfg(feature = "mouse")]
+                {
+                    !mouse::mouse_queue_is_empty()
+                }
+                #[cfg(not(feature = "mouse"))]
+                {
+                    false
+                }
+            };
+            !keyboard::keyboard_queue_is_empty()
+                || mouse_pending
+                || crate::task::with_scheduler(|scheduler| scheduler.has_runnable(ticks()))
+        });
+        #[cfg(feature = "idle-smoke")]
+        if _slept {
+            crate::idle_smoke::woke(ticks() != now, !keyboard::keyboard_queue_is_empty());
         }
     }
 }

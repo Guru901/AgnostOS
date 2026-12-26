@@ -499,7 +499,8 @@ fn map_kernel_image(kernel_image: (usize, usize)) -> Result<(), PagingError> {
         {
             return Err(PagingError::InvalidImage);
         }
-        let headers_length = page_rounded_length(size_of_headers).ok_or(PagingError::InvalidImage)?;
+        let headers_length =
+            page_rounded_length(size_of_headers).ok_or(PagingError::InvalidImage)?;
         if headers_length > size_of_image {
             return Err(PagingError::InvalidImage);
         }
@@ -525,8 +526,7 @@ fn map_kernel_image(kernel_image: (usize, usize)) -> Result<(), PagingError> {
                     .virtual_address
                     .checked_add(previous.mapped_length)
                     .ok_or(PagingError::InvalidImageSection)?;
-                if section.virtual_address < previous_end
-                    && previous.virtual_address < section_end
+                if section.virtual_address < previous_end && previous.virtual_address < section_end
                 {
                     return Err(PagingError::InvalidImageSection);
                 }
