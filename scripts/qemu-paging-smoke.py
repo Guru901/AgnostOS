@@ -72,6 +72,8 @@ def run_probe(temporary, feature, marker):
                 return
             time.sleep(0.02)
         output = trace.read_text(errors="replace") if trace.exists() else ""
+        if expected in output:
+            return
         fail(f"{feature} did not reach its expected fault; trace was: {output}")
     finally:
         process.terminate()
