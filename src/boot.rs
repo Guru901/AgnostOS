@@ -5,7 +5,7 @@
 //! sequence here makes its ordering explicit and gives future subsystems one
 //! place to add initialization dependencies.
 
-#[cfg(not(feature = "fault-smoke"))]
+#[cfg(not(any(feature = "fault-smoke", feature = "paging-smoke")))]
 use crate::shell;
 use crate::{allocator, console, graphics::Framebuffer, interrupts, paging, uefi_graphics};
 use uefi::Status;
@@ -77,11 +77,13 @@ pub fn initialize() -> Status {
         ),
         Err(error) => kprintln!("Network unavailable: {error:?}"),
     }
-    #[cfg(feature = "fault-smoke")]
+    #[cfg(feature = "paging-smoke")]
+    crate::paging_smoke::trigger();
+    #[cfg(all(feature = "fault-smoke", not(feature = "paging-smoke")))]
     {
         crate::fault_smoke::trigger();
     }
-    #[cfg(not(feature = "fault-smoke"))]
+    #[cfg(not(any(feature = "fault-smoke", feature = "paging-smoke")))]
     shell::init()
 }
 

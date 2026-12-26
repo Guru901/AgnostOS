@@ -144,6 +144,9 @@ pub(crate) mod input_smoke;
 )]
 pub(crate) mod fault_smoke;
 
+#[cfg(feature = "paging-smoke")]
+pub(crate) mod paging_smoke;
+
 #[cfg(feature = "timer-smoke")]
 #[cfg_attr(
     feature = "profiling",
