@@ -39,7 +39,7 @@ fn append_directory(root: &Path, directory: &Path, archive: &mut Vec<u8>) -> io:
             .collect::<io::Result<Vec<_>>>()?
             .join("/");
         let name = if kind.is_dir() {
-            format!("{name}/")
+            format!("{name}")
         } else {
             name
         };
