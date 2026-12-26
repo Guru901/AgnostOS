@@ -37,7 +37,7 @@ pub(crate) static CURSOR_H: usize = 20;
 pub(crate) mod command {
     pub(crate) const COMMAND_NAMES: &[&str] = &[
         "about", "cat", "clear", "echo", "font", "help", "history", "ls", "meminfo", "ping",
-        "shutdown", "taskinfo", "uptime",
+        "shutdown", "stat", "taskinfo", "uptime",
     ];
 }
 

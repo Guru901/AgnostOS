@@ -12,6 +12,10 @@ pub(crate) fn help(args: &[&str]) {
                 kprintln!("ls - list a boot filesystem directory");
                 kprintln!("usage: ls [path]");
             }
+            Command::Stat => {
+                kprintln!("stat - show filesystem metadata");
+                kprintln!("usage: stat <path>");
+            }
             Command::Cat => {
                 kprintln!("cat - print a boot filesystem file");
                 kprintln!("usage: cat <path>");
@@ -73,6 +77,7 @@ pub(crate) fn help(args: &[&str]) {
         kprintln!("  help      show this message, or help for a specific command");
         kprintln!("  ls        list a boot filesystem directory");
         kprintln!("  cat       print a boot filesystem file");
+        kprintln!("  stat      show filesystem metadata");
         kprintln!("  echo      print text to the screen");
         kprintln!("  clear     clear the screen");
         kprintln!("  about     show OS information");

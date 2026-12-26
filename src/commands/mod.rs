@@ -70,6 +70,8 @@ pub(crate) fn run_command(command: &str) {
         Command::Cat if flags.is_empty() => files::cat(&args),
         Command::Ls => kprintln!("usage: ls [path]"),
         Command::Cat => kprintln!("usage: cat <path>"),
+        Command::Stat if flags.is_empty() => files::stat(&args),
+        Command::Stat => kprintln!("usage: stat <path>"),
         Command::Empty => {}
         Command::Unknown => kprintln!("Unknown command"),
     }
