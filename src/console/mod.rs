@@ -267,6 +267,10 @@ impl fmt::Write for KWriter {
 /// instead of calling this directly.
 pub fn kprint(args: fmt::Arguments) {
     use fmt::Write;
+    #[cfg(feature = "bootfs-smoke")]
+    {
+        let _ = crate::milestone_smoke::DebugConsole.write_fmt(args);
+    }
     if let Some(writer) = KWRITER.lock().as_mut() {
         writer.write_fmt(args).ok();
     }

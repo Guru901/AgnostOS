@@ -89,6 +89,10 @@ pub fn initialize() -> Status {
         ),
         Err(error) => kprintln!("Network unavailable: {error:?}"),
     }
+    #[cfg(feature = "bootfs-smoke")]
+    crate::milestone_smoke::bootfs();
+    #[cfg(feature = "task-smoke")]
+    crate::milestone_smoke::tasks();
     #[cfg(feature = "paging-smoke")]
     crate::paging_smoke::trigger();
     #[cfg(all(feature = "fault-smoke", not(feature = "paging-smoke")))]

@@ -30,6 +30,8 @@ paging-smoke-execute = ["paging-smoke"]
 # Emits a single marker after several PIT IRQs so QEMU can verify timer
 # delivery without exposing a test command in normal builds.
 timer-smoke = []
+bootfs-smoke = []
+task-smoke = []
 # Records explicitly annotated function entries and exports them on `shutdown`.
 profiling = ["dep:agnostos-profile-macro"]
 

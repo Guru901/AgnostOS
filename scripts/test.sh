@@ -31,6 +31,7 @@ if command -v qemu-system-x86_64 >/dev/null 2>&1; then
     python3 "$PROJECT_ROOT/scripts/qemu-fault-smoke.py"
     python3 "$PROJECT_ROOT/scripts/qemu-paging-smoke.py"
     python3 "$PROJECT_ROOT/scripts/qemu-timer-smoke.py"
+    python3 "$PROJECT_ROOT/scripts/qemu-milestone-smoke.py"
 else
     echo "Skipping QEMU smoke tests: qemu-system-x86_64 is not installed."
 fi
