@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(git rev-parse --show-toplevel)"
+cd "$repo_root"
+
+toolchain="${RUST_TOOLCHAIN:-$(rustup show active-toolchain | awk '{print $1}')}"
+mapfile -d '' rust_files < <(
+    git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs'
+)
+
+if ((${#rust_files[@]} == 0)); then
+    exit 0
+fi
+
+if ! rustup run "$toolchain" rustfmt --version >/dev/null 2>&1; then
+    echo "pre-commit: rustfmt is missing for $toolchain" >&2
+    echo "Install it with: rustup component add rustfmt --toolchain $toolchain" >&2
+    exit 1
+fi
+
+for rust_file in "${rust_files[@]}"; do
+    if ! git diff --quiet -- "$rust_file"; then
+        echo "pre-commit: $rust_file has unstaged changes" >&2
+        echo "Stage or stash those changes before formatting." >&2
+        exit 1
+    fi
+done
+
+rustup run "$toolchain" rustfmt --edition 2024 --config skip_children=true "${rust_files[@]}"
+git add -- "${rust_files[@]}"

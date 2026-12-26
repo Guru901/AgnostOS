@@ -34,6 +34,8 @@ fn halt() -> ! {
 fn fatal_exception(name: &str, stack_frame: InterruptStackFrame) -> ! {
     #[cfg(feature = "fault-smoke")]
     crate::fault_smoke::exception_entered();
+    #[cfg(feature = "paging-smoke")]
+    crate::paging_smoke::unexpected_exception();
     crate::console::emergency_print(format_args!(
         "EXCEPTION: {name}\nRIP: {:#x} RSP: {:#x}\n{stack_frame:#?}\n",
         stack_frame.instruction_pointer.as_u64(),
@@ -108,6 +110,12 @@ pub(super) extern "x86-interrupt" fn page_fault(
     error_code: PageFaultErrorCode,
 ) {
     let address = Cr2::read_raw();
+    #[cfg(feature = "paging-smoke")]
+    if crate::paging_smoke::handle_page_fault(address, error_code) {
+        loop {
+            x86_64::instructions::hlt();
+        }
+    }
     crate::console::emergency_print(format_args!(
         "PAGE FAULT at {address:#x} ({error_code:?})\n{stack_frame:#?}\n"
     ));

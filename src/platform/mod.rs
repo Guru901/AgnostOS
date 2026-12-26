@@ -59,6 +59,22 @@ pub(crate) fn enable_and_hlt() {
     x86_64::instructions::interrupts::enable_and_hlt();
 }
 
+/// Sleeps until an interrupt when `has_work` reports no pending work.
+///
+/// The predicate runs with maskable interrupts disabled. On return interrupts
+/// are enabled. Call only from the kernel's normal loop after IRQ setup.
+#[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
+pub(crate) fn idle_unless(has_work: impl FnOnce() -> bool) -> bool {
+    disable_interrupts();
+    if has_work() {
+        enable_interrupts();
+        false
+    } else {
+        enable_and_hlt();
+        true
+    }
+}
+
 /// Enables maskable interrupts on the kernel target.
 #[inline]
 pub(crate) fn enable_interrupts() {

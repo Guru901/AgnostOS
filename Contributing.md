@@ -53,5 +53,15 @@ cargo fmt --all -- --check
 ./scripts/test.sh
 ```
 
+To enable the tracked pre-commit formatter hook in this checkout, run once:
+
+```sh
+git config core.hooksPath .githooks
+```
+
+The hook formats staged Rust files with the pinned toolchain and stages those
+formatting changes before the commit continues. Rust files with unstaged edits
+must be fully staged or stashed first.
+
 Set `RUST_TOOLCHAIN` when using a different installed toolchain for local
 experimentation; CI always uses the pinned version.

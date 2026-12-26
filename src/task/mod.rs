@@ -258,6 +258,16 @@ impl Scheduler {
         }
     }
 
+    /// Reports whether a task can run at `now`, including expired sleepers.
+    #[must_use]
+    pub fn has_runnable(&self, now: u64) -> bool {
+        self.tasks.iter().flatten().any(|task| match task.state {
+            TaskState::Ready => true,
+            TaskState::Sleeping { until } => now >= until,
+            _ => false,
+        })
+    }
+
     /// Runs at most one ready task and returns its identifier.
     ///
     /// The task is marked running before its entry is called. The returned

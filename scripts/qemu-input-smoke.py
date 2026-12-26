@@ -112,7 +112,7 @@ def main():
         subprocess.run(
             [
                 "cargo", f"+{RUST_TOOLCHAIN}", "build", "--release", "--target", "x86_64-unknown-uefi",
-                "--features", "uefi-bin,input-smoke",
+                "--features", "uefi-bin,input-smoke,idle-smoke",
             ],
             cwd=ROOT,
             check=True,
@@ -138,13 +138,19 @@ def main():
         try:
             qmp = Qmp(qmp_path)
             wait_for(trace, lambda text: "R\n" in text, "the guest input driver")
-            # Allow the guest to finish enabling IRQ1 and enter its shell loop
-            # before the first QMP event is injected.
-            time.sleep(0.25)
+            wait_for(trace, lambda text: "ZT\n" in text, "a timer wake from idle")
 
             # A normal key, Shift modifier, Ctrl modifier, and extended arrow
             # keys. Exact set-1 bytes verify their order at the IRQ boundary.
-            key_press(qmp, "a")
+            # A key can arrive while the shell is between idle calls. Retry
+            # until an event is observed immediately after an idle return.
+            for _ in range(100):
+                key_press(qmp, "a")
+                time.sleep(0.05)
+                if trace.exists() and "ZK\n" in trace.read_text(errors="replace"):
+                    break
+            else:
+                fail("keyboard did not wake the shell from idle")
             qmp.events([key("shift", True), key("a", True), key("a", False), key("shift", False)])
             qmp.events([key("ctrl", True), key("c", True), key("c", False), key("ctrl", False)])
             for arrow in ("up", "down", "left", "right"):
