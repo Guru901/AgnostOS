@@ -16,7 +16,6 @@ use crate::{
     commands::run_command,
     console,
     keyboard::{self, KEYBOARD_DROPPED, KeyboardEvent},
-    task::TaskAction,
     timer::ticks,
 };
 
@@ -25,29 +24,6 @@ use crate::mouse::MOUSE_DROPPED;
 
 #[cfg(feature = "mouse")]
 use crate::graphics::PixelCoord;
-use core::sync::atomic::AtomicUsize;
-
-static TASK_ONE_COUNT: AtomicUsize = AtomicUsize::new(1);
-static TASK_TWO_COUNT: AtomicUsize = AtomicUsize::new(1);
-
-fn task_one() -> TaskAction {
-    let shi = TASK_ONE_COUNT.fetch_add(1, Ordering::Relaxed);
-    if shi >= 10 {
-        return TaskAction::Exit;
-    }
-    kprintln!("Task 1 ran: #{shi}");
-    TaskAction::Yield
-}
-
-fn task_two() -> TaskAction {
-    let shi = TASK_TWO_COUNT.fetch_add(1, Ordering::Relaxed);
-    if shi >= 10 {
-        return TaskAction::Exit;
-    }
-    kprintln!("Task 2 ran: #{shi}");
-    TaskAction::Yield
-}
-
 /// Initializes and runs the interactive shell. Never returns (`-> !`).
 ///
 /// Clears the screen, prints the initial prompt, and enters an input loop that
@@ -62,14 +38,6 @@ fn task_two() -> TaskAction {
 /// - Ctrl+Plus/Minus zoom the font in/out.
 pub fn init() -> ! {
     console::clear_background();
-
-    crate::task::with_scheduler(|scheduler| {
-        scheduler.spawn(task_one).unwrap();
-        scheduler.spawn(task_two).unwrap();
-        if let Err(error) = scheduler.run_ready(crate::timer::ticks(), 10) {
-            kprintln!("{error}");
-        }
-    });
 
     let mut line = String::new();
     #[cfg(feature = "mouse")]

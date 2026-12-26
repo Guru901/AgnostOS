@@ -1,12 +1,8 @@
-//! Architecture context representation for task switching.
-//!
-//! The scheduler prepares contexts for this primitive, while keeping the ABI
-//! and safety contract isolated from task lifetime and scheduling policy.
+//! x86_64 cooperative context switching.
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct TaskContext {
-    /// Stack pointer restored by [`switch`]; layout must match the `asm!` offsets.
     pub stack_pointer: usize,
     pub rbx: usize,
     pub rbp: usize,
@@ -31,41 +27,33 @@ impl TaskContext {
     }
 }
 
-/// Switches callee-saved registers and stacks between two contexts.
+/// Switch using the SysV x86_64 ABI, including on UEFI.
 ///
 /// # Safety
-///
-/// Both contexts must point to valid, live stacks. The destination stack
-/// pointer must reference six words in `rbx`, `rbp`, `r12`–`r15` order,
-/// followed by a valid return address. The caller must ensure that neither
-/// context is concurrently modified and that the destination task is
-/// runnable.
+/// Both pointers must be valid and distinct. The destination must contain a
+/// live stack pointer with a saved frame in the order restored below. The
+/// caller must keep both stacks alive until the switch returns.
 #[cfg(target_arch = "x86_64")]
-pub unsafe fn switch(from: &mut TaskContext, to: &TaskContext) {
-    // SAFETY: upheld by this function's contract. The assembly only accesses
-    // the context fields and the two caller-provided stacks.
-    unsafe {
-        core::arch::asm!(
-            "push r15",
-            "push r14",
-            "push r13",
-            "push r12",
-            "push rbp",
-            "push rbx",
-            "mov [rdi], rsp",
-            "mov rsp, [rsi]",
-            "pop rbx",
-            "pop rbp",
-            "pop r12",
-            "pop r13",
-            "pop r14",
-            "pop r15",
-            "ret",
-            in("rdi") from,
-            in("rsi") to,
-            clobber_abi("C"),
-        );
-    }
+#[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
+#[unsafe(naked)]
+pub unsafe extern "sysv64" fn switch(from: *mut TaskContext, to: *const TaskContext) {
+    core::arch::naked_asm!(
+        "push r15",
+        "push r14",
+        "push r13",
+        "push r12",
+        "push rbp",
+        "push rbx",
+        "mov [rdi], rsp",
+        "mov rsp, [rsi]",
+        "pop rbx",
+        "pop rbp",
+        "pop r12",
+        "pop r13",
+        "pop r14",
+        "pop r15",
+        "ret",
+    );
 }
 
 #[cfg(test)]
@@ -73,14 +61,11 @@ mod tests {
     use super::TaskContext;
 
     #[test]
-    fn context_has_only_saved_stack_and_callee_saved_registers() {
+    fn context_layout_matches_switch() {
         assert_eq!(
             core::mem::size_of::<TaskContext>(),
             7 * core::mem::size_of::<usize>()
         );
-        assert_eq!(
-            core::mem::align_of::<TaskContext>(),
-            core::mem::align_of::<usize>()
-        );
+        assert_eq!(core::mem::offset_of!(TaskContext, stack_pointer), 0);
     }
 }

@@ -1,40 +1,29 @@
-//! Fixed-storage kernel stacks for cooperative tasks.
-
-// Keep the first fixed-storage scheduler bounded enough for static/kernel
-// construction. This is a bootstrap stack size; larger workloads should move
-// stack storage to the physical-frame allocator.
+//! Heap-backed stacks whose addresses remain stable while tasks are suspended.
 
 use crate::globals::task::{STACK_FRAME_WORDS, TASK_STACK_SIZE};
+use alloc::{boxed::Box, vec};
 
-/// Per-task stack embedded in the scheduler. Not backed by the frame allocator yet.
-#[repr(align(16))]
-#[derive(Clone, Copy)]
 pub struct TaskStack {
-    bytes: [u8; TASK_STACK_SIZE],
+    bytes: Box<[u8]>,
 }
 
 impl TaskStack {
     #[must_use]
-    pub const fn new() -> Self {
+    pub fn new() -> Self {
         Self {
-            bytes: [0; TASK_STACK_SIZE],
+            bytes: vec![0; TASK_STACK_SIZE].into_boxed_slice(),
         }
     }
 
-    /// Returns the 16-byte-aligned top address of this stack.
     #[must_use]
     pub fn top(&self) -> usize {
-        let end = self.bytes.as_ptr() as usize + TASK_STACK_SIZE;
-        end & !15
+        (self.bytes.as_ptr() as usize + self.bytes.len()) & !15
     }
 
-    /// Builds the initial frame consumed by [`crate::task::context::switch`].
-    ///
-    /// The frame is written only when the scheduler is about to execute the
-    /// task, so its addresses remain valid if the scheduler was moved after
-    /// the task was spawned.
+    /// Build the initial frame with SysV function-entry stack alignment.
     pub fn initialize_frame(&mut self, context: &super::context::TaskContext) -> usize {
-        let stack_pointer = self.top() - STACK_FRAME_WORDS * core::mem::size_of::<usize>();
+        let end = self.bytes.as_mut_ptr() as usize + self.bytes.len();
+        let stack_pointer = (end & !15) - (STACK_FRAME_WORDS + 1) * core::mem::size_of::<usize>();
         let frame = [
             context.rbx,
             context.rbp,
@@ -44,8 +33,8 @@ impl TaskStack {
             context.r15,
             super::task_trampoline as *const () as usize,
         ];
-        // SAFETY: stack_pointer is within this stack and aligned for usize;
-        // the frame occupies exactly the final seven words below its top.
+        // SAFETY: the aligned frame fits in the owned stack. The extra word
+        // above it gives the trampoline the ABI's required entry alignment.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 frame.as_ptr(),
@@ -66,12 +55,12 @@ impl Default for TaskStack {
 #[cfg(test)]
 mod tests {
     use super::TaskStack;
-    use crate::globals::task::TASK_STACK_SIZE;
 
     #[test]
-    fn stack_is_aligned_and_has_expected_capacity() {
-        let stack = TaskStack::new();
-        assert_eq!(TASK_STACK_SIZE, 4 * 1024);
+    fn stack_and_initial_frame_are_aligned() {
+        let mut stack = TaskStack::new();
+        let frame = stack.initialize_frame(&super::super::context::TaskContext::new());
         assert_eq!(stack.top() % 16, 0);
+        assert_eq!((frame + super::STACK_FRAME_WORDS * 8) % 16, 8);
     }
 }
