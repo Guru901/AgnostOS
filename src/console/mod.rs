@@ -205,9 +205,9 @@ impl KWriter {
     fn check_scroll(&mut self, fh: usize) {
         let threshold = self.fb.height().saturating_sub(3 * fh);
         if self.y() >= threshold {
-            let scroll_by = self.y() - threshold + fh;
-            graphics::scroll_up(&self.fb, PixelRows::new(scroll_by));
-            self.row = threshold.saturating_sub(fh) / fh;
+            let rows = (self.y() - threshold) / fh + 1;
+            graphics::scroll_up(&self.fb, PixelRows::new(rows * fh));
+            self.row = self.row.saturating_sub(rows);
         }
     }
 }
