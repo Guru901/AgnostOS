@@ -1,11 +1,12 @@
-//! Fixed-storage cooperative kernel task scheduler.
+//! Cooperative kernel task scheduler.
 //!
-//! This is a fixed-storage cooperative scheduler with architecture context
-//! preparation. A task entry is a short function that returns a [`TaskAction`]
-//! at a cooperative yield point. The scheduler owns task state, stacks, and
-//! wake-up deadlines; preemption and multi-core scheduling remain future work.
+//! The scheduler owns heap-backed task stacks and wake-up deadlines. Tasks
+//! can use short [`TaskAction`] callbacks or stackful entry functions.
+//! Dispatch is cooperative and currently limited to one CPU.
 
 use core::fmt;
+#[cfg(target_os = "uefi")]
+use core::sync::atomic::{AtomicPtr, Ordering};
 
 #[cfg_attr(
     feature = "profiling",
@@ -23,11 +24,12 @@ use context::TaskContext;
 use spin::Mutex;
 use stack::TaskStack;
 
-/// Kernel scheduler storage. Lives in `.bss` because the embedded task stacks
-/// are far larger than the bootstrap stack window mapped in [`crate::paging`].
+/// Kernel scheduler storage. Individual task stacks are allocated on spawn.
 static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 
 /// Runs `f` with exclusive access to the kernel scheduler.
+/// The lock remains held during dispatch. Tasks must not call this function
+/// or otherwise acquire the scheduler lock before yielding.
 #[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
 pub fn with_scheduler<F, R>(f: F) -> R
 where
@@ -82,11 +84,84 @@ pub enum TaskAction {
 /// is cooperative and does not preempt this function.
 pub type TaskEntry = fn() -> TaskAction;
 
-/// Initial return target for a task context.
-pub(crate) extern "C" fn task_trampoline() -> ! {
+#[derive(Clone, Copy)]
+enum Entry {
+    Step(TaskEntry),
+    Stackful(fn()),
+}
+
+#[cfg(target_os = "uefi")]
+struct Active {
+    scheduler: *mut TaskContext,
+    task: *mut TaskContext,
+    entry: Entry,
+    action: TaskAction,
+}
+
+// The kernel currently runs on one CPU. Only the executing task uses ACTIVE.
+#[cfg(target_os = "uefi")]
+static ACTIVE: AtomicPtr<Active> = AtomicPtr::new(core::ptr::null_mut());
+
+#[cfg(target_os = "uefi")]
+extern "sysv64" fn task_trampoline() -> ! {
+    // SAFETY: dispatch installs ACTIVE before switching to the initial frame.
+    let entry = unsafe { (*ACTIVE.load(Ordering::Acquire)).entry };
+    match entry {
+        Entry::Step(step) => loop {
+            let action = step();
+            let _ = suspend(action);
+        },
+        Entry::Stackful(task) => {
+            task();
+            let _ = suspend(TaskAction::Exit);
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "uefi"))]
+extern "sysv64" fn task_trampoline() -> ! {
     loop {
         core::hint::spin_loop();
     }
+}
+
+/// Yield the current stackful task while preserving its local variables.
+/// Tasks must not acquire the global scheduler lock during dispatch.
+pub fn yield_now() -> Result<(), SchedulerError> {
+    suspend(TaskAction::Yield)
+}
+
+/// Suspend the current task until the given timer tick.
+pub fn sleep_until(tick: u64) -> Result<(), SchedulerError> {
+    suspend(TaskAction::SleepUntil(tick))
+}
+
+/// Block the current task until explicitly woken.
+pub fn block() -> Result<(), SchedulerError> {
+    suspend(TaskAction::Block)
+}
+
+#[cfg(target_os = "uefi")]
+fn suspend(action: TaskAction) -> Result<(), SchedulerError> {
+    let active = ACTIVE.load(Ordering::Acquire);
+    if active.is_null() {
+        return Err(SchedulerError::NotInTask);
+    }
+    // SAFETY: ACTIVE and both contexts live on the suspended dispatcher and
+    // task stacks. No other CPU or interrupt handler accesses them.
+    unsafe {
+        (*active).action = action;
+        context::switch((*active).task, (*active).scheduler);
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "uefi"))]
+fn suspend(_: TaskAction) -> Result<(), SchedulerError> {
+    Err(SchedulerError::NotInTask)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -95,6 +170,9 @@ pub enum SchedulerError {
     /// Index/generation does not match a live slot (including after [`Scheduler::reap`]).
     InvalidTask,
     TaskNotFinished,
+    NotInTask,
+    Busy,
+    Unsupported,
 }
 
 impl fmt::Display for SchedulerError {
@@ -103,6 +181,9 @@ impl fmt::Display for SchedulerError {
             Self::NoTaskSlots => "no task slots available",
             Self::InvalidTask => "invalid task identifier",
             Self::TaskNotFinished => "task has not finished",
+            Self::NotInTask => "no task is running",
+            Self::Busy => "a task is already running",
+            Self::Unsupported => "stackful tasks require the kernel target",
         })
     }
 }
@@ -110,7 +191,7 @@ impl fmt::Display for SchedulerError {
 /// Occupied scheduler slot: entry point plus the last recorded [`TaskState`].
 #[derive(Clone, Copy)]
 struct Task {
-    entry: TaskEntry,
+    entry: Entry,
     state: TaskState,
 }
 
@@ -143,7 +224,7 @@ impl SchedulerStats {
 /// A bounded, allocation-free cooperative scheduler.
 pub struct Scheduler {
     tasks: [Option<Task>; MAX_TASKS],
-    stacks: [TaskStack; MAX_TASKS],
+    stacks: [Option<TaskStack>; MAX_TASKS],
     contexts: [TaskContext; MAX_TASKS],
     generations: [u32; MAX_TASKS],
     current: Option<TaskId>,
@@ -156,7 +237,7 @@ impl Scheduler {
     pub const fn new() -> Self {
         Self {
             tasks: [None; MAX_TASKS],
-            stacks: [TaskStack::new(); MAX_TASKS],
+            stacks: [const { None }; MAX_TASKS],
             contexts: [TaskContext::new(); MAX_TASKS],
             generations: [0; MAX_TASKS],
             current: None,
@@ -166,6 +247,18 @@ impl Scheduler {
 
     /// Adds a task in the ready state. IDs are unique across later [`Self::reap`] of the same slot.
     pub fn spawn(&mut self, entry: TaskEntry) -> Result<TaskId, SchedulerError> {
+        self.spawn_entry(Entry::Step(entry))
+    }
+
+    /// Spawn a task that may yield or sleep from within its call stack.
+    pub fn spawn_stackful(&mut self, entry: fn()) -> Result<TaskId, SchedulerError> {
+        if !cfg!(target_os = "uefi") {
+            return Err(SchedulerError::Unsupported);
+        }
+        self.spawn_entry(Entry::Stackful(entry))
+    }
+
+    fn spawn_entry(&mut self, entry: Entry) -> Result<TaskId, SchedulerError> {
         let Some((index, slot)) = self
             .tasks
             .iter_mut()
@@ -178,6 +271,7 @@ impl Scheduler {
             entry,
             state: TaskState::Ready,
         });
+        self.stacks[index] = Some(TaskStack::new());
         self.generations[index] = self.generations[index].wrapping_add(1).max(1);
         Ok(TaskId {
             index,
@@ -227,13 +321,11 @@ impl Scheduler {
         }
         self.tasks[task.index] = None;
         self.contexts[task.index] = TaskContext::new();
+        self.stacks[task.index] = None;
         Ok(())
     }
 
-    /// Saved CPU context for a task.
-    ///
-    /// The stack frame is rewritten immediately before the task runs so the
-    /// addresses stay valid if the scheduler value was moved after spawn.
+    /// Saved CPU context for a task. Task stacks have stable heap addresses.
     #[must_use]
     pub fn context(&self, task: TaskId) -> Option<&TaskContext> {
         self.valid_task(task).ok()??;
@@ -244,7 +336,7 @@ impl Scheduler {
     #[must_use]
     pub fn stack(&self, task: TaskId) -> Option<&TaskStack> {
         self.valid_task(task).ok()??;
-        self.stacks.get(task.index)
+        self.stacks.get(task.index)?.as_ref()
     }
 
     /// Wakes all tasks whose sleep deadline has elapsed.
@@ -282,8 +374,6 @@ impl Scheduler {
             index,
             generation: self.generations[index],
         };
-        self.contexts[index].stack_pointer =
-            self.stacks[index].initialize_frame(&self.contexts[index]);
         self.current = Some(task_id);
         let entry = {
             let task = self.tasks[index]
@@ -293,7 +383,47 @@ impl Scheduler {
             task.entry
         };
 
-        let action = entry();
+        #[cfg(target_os = "uefi")]
+        let action = {
+            if !ACTIVE.load(Ordering::Acquire).is_null() {
+                self.current = None;
+                self.tasks[index]
+                    .as_mut()
+                    .ok_or(SchedulerError::InvalidTask)?
+                    .state = TaskState::Ready;
+                return Err(SchedulerError::Busy);
+            }
+            if self.contexts[index].stack_pointer == 0 {
+                let stack = self.stacks[index]
+                    .as_mut()
+                    .ok_or(SchedulerError::InvalidTask)?;
+                self.contexts[index].stack_pointer = stack.initialize_frame(&self.contexts[index]);
+            }
+            let mut scheduler_context = TaskContext::new();
+            let task_context = core::ptr::addr_of_mut!(self.contexts[index]);
+            let mut active = Active {
+                scheduler: &mut scheduler_context,
+                task: task_context,
+                entry,
+                action: TaskAction::Yield,
+            };
+            ACTIVE.store(&mut active, Ordering::Release);
+            // SAFETY: the stack is heap-backed and remains alive until reaping.
+            // ACTIVE is cleared after returning to this dispatcher.
+            unsafe {
+                context::switch(&mut scheduler_context, task_context);
+            }
+            ACTIVE.store(core::ptr::null_mut(), Ordering::Release);
+            active.action
+        };
+        #[cfg(not(target_os = "uefi"))]
+        let action = match entry {
+            Entry::Step(step) => step(),
+            Entry::Stackful(task) => {
+                let _ = task;
+                return Err(SchedulerError::Unsupported);
+            }
+        };
         let task = self.tasks[index]
             .as_mut()
             .ok_or(SchedulerError::InvalidTask)?;

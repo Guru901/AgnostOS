@@ -171,3 +171,19 @@ the `vfs::FileSystem` interface for reads and directory listings. The interface
 also exposes metadata with file type and byte size. Future read-only filesystem
 implementations can implement the same trait. This initial interface supports a
 single root mount.
+
+### Cooperative tasks and filesystem smoke tests
+
+Use `stat <path>` to display file type and size. Paths may be quoted as with
+`ls` and `cat`.
+
+On the UEFI kernel, `Scheduler::spawn_stackful` runs a function on its own
+heap-backed stack. It may call `task::yield_now()`, `task::sleep_until(tick)`
+or `task::block()` and later resume with its local variables intact. Returning
+from the function finishes the task. The scheduler can wake blocked tasks and
+reap finished ones. Scheduling is cooperative and single-core. Tasks must
+never acquire the global scheduler lock during dispatch.
+
+Run `python3 scripts/qemu-milestone-smoke.py` to verify bootfs commands,
+stackful yields, timer wakeups, and task completion in QEMU. Pass
+`--no-mouse` to exercise the kernel without the mouse feature.

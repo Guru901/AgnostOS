@@ -136,6 +136,9 @@ pub mod color;
 )]
 pub mod keyboard;
 
+#[cfg(any(feature = "bootfs-smoke", feature = "task-smoke"))]
+pub(crate) mod milestone_smoke;
+
 #[cfg(feature = "input-smoke")]
 #[cfg_attr(
     feature = "profiling",

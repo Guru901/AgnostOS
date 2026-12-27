@@ -19,6 +19,7 @@ pub(crate) enum Command {
     Ping,
     Ls,
     Cat,
+    Stat,
 }
 
 /// Returns a command name only when `prefix` identifies exactly one command.
@@ -65,13 +66,14 @@ pub(crate) fn parse(input: &str) -> ParsedCommand<'_> {
         "ping" => Command::Ping,
         "ls" => Command::Ls,
         "cat" => Command::Cat,
+        "stat" => Command::Stat,
         "" => Command::Empty,
         _ => Command::Unknown,
     };
     let mut args = Vec::new();
     let mut flags = Vec::new();
     let mut syntax_error = false;
-    if matches!(command, Command::Ls | Command::Cat) {
+    if matches!(command, Command::Ls | Command::Cat | Command::Stat) {
         let remainder = &input.trim_start()[name.len()..];
         match path_tokens(remainder) {
             Some(tokens) => {

@@ -50,3 +50,21 @@ pub(super) fn cat(args: &[&str]) {
         Err(error) => report(path, error),
     }
 }
+
+pub(super) fn stat(args: &[&str]) {
+    let [path] = args else {
+        kprintln!("usage: stat <path>");
+        return;
+    };
+    match vfs::root().and_then(|fs| fs.metadata(path)) {
+        Ok(metadata) => {
+            let kind = match metadata.file_type {
+                FileType::File => "file",
+                FileType::Directory => "directory",
+            };
+            kprintln!("type: {kind}");
+            kprintln!("size: {} bytes", metadata.size);
+        }
+        Err(error) => report(path, error),
+    }
+}

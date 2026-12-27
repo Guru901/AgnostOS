@@ -37,7 +37,7 @@ pub(crate) static CURSOR_H: usize = 20;
 pub(crate) mod command {
     pub(crate) const COMMAND_NAMES: &[&str] = &[
         "about", "cat", "clear", "echo", "font", "help", "history", "ls", "meminfo", "ping",
-        "shutdown", "taskinfo", "uptime",
+        "shutdown", "stat", "taskinfo", "uptime",
     ];
 }
 
@@ -81,7 +81,7 @@ pub(crate) mod gdt {
 
 pub(crate) mod task {
     /// Bootstrap per-task stack; later work should allocate real frames.
-    pub(crate) const TASK_STACK_SIZE: usize = 4 * 1024;
+    pub(crate) const TASK_STACK_SIZE: usize = 16 * 1024;
     /// Callee-saved registers plus the trampoline return address.
     pub(crate) const STACK_FRAME_WORDS: usize = 7;
     pub(crate) const MAX_TASKS: usize = 64;
