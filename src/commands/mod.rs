@@ -1,9 +1,11 @@
 //! Shell command parse-and-dispatch.
 //!
-//! Tokenization is whitespace-only. After the command token, tokens starting
+//! Filesystem paths support quoting and escaping. Other arguments use whitespace.
+//! After the command token, tokens starting
 //! with `-` are flags; the rest are positional arguments. Unrecognized names become
 //! [`parser::Command::Unknown`].
 
+mod files;
 #[cfg_attr(
     feature = "profiling",
     agnostos_profile_macro::profiled_module("src/commands/help.rs")
@@ -36,8 +38,12 @@ use parser::{Command, parse};
 /// "Unknown command" if the command is not recognized.
 pub(crate) fn run_command(command: &str) {
     let parsed = parse(command);
+    if parsed.syntax_error {
+        kprintln!("Invalid path syntax: unfinished quote or escape");
+        return;
+    }
     let flags = parsed.flags;
-    let args = parsed.args;
+    let args: alloc::vec::Vec<&str> = parsed.args.iter().map(|arg| arg.as_ref()).collect();
 
     match parsed.command {
         Command::Help => help(&args),
@@ -60,6 +66,10 @@ pub(crate) fn run_command(command: &str) {
         Command::Uptime => kprintln!("{}", timer::uptime()),
         Command::Ping if flags.is_empty() => ping::ping(&args),
         Command::Ping => kprintln!("usage: ping <IPv4 address or hostname>"),
+        Command::Ls if flags.is_empty() => files::ls(&args),
+        Command::Cat if flags.is_empty() => files::cat(&args),
+        Command::Ls => kprintln!("usage: ls [path]"),
+        Command::Cat => kprintln!("usage: cat <path>"),
         Command::Empty => {}
         Command::Unknown => kprintln!("Unknown command"),
     }

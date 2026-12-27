@@ -8,6 +8,14 @@ pub(crate) fn help(args: &[&str]) {
     if let Some(cmd) = args.first() {
         let command = parse(cmd).command;
         match command {
+            Command::Ls => {
+                kprintln!("ls - list a boot filesystem directory");
+                kprintln!("usage: ls [path]");
+            }
+            Command::Cat => {
+                kprintln!("cat - print a boot filesystem file");
+                kprintln!("usage: cat <path>");
+            }
             Command::Help => {
                 kprintln!("help - show available commands");
                 kprintln!("usage: help [command]");
@@ -63,6 +71,8 @@ pub(crate) fn help(args: &[&str]) {
         kprintln!("AgnostOS shell - available commands:");
         kprintln!("");
         kprintln!("  help      show this message, or help for a specific command");
+        kprintln!("  ls        list a boot filesystem directory");
+        kprintln!("  cat       print a boot filesystem file");
         kprintln!("  echo      print text to the screen");
         kprintln!("  clear     clear the screen");
         kprintln!("  about     show OS information");

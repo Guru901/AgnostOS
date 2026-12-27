@@ -238,6 +238,7 @@ impl fmt::Write for KWriter {
             if (self.column + 1) * fw > width {
                 self.column = 0;
                 self.row += 1;
+                self.check_scroll(fh);
             }
 
             let mut buf = [0u8; 4];

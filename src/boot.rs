@@ -61,6 +61,18 @@ pub fn initialize() -> Status {
         fatal("page-table initialization failed", error);
     }
 
+    if let Err(error) = crate::bootfs::initialize() {
+        fatal("boot filesystem initialization failed", error);
+    }
+
+    let bootfs = match crate::bootfs::filesystem() {
+        Ok(filesystem) => filesystem,
+        Err(error) => fatal("boot filesystem unavailable", error),
+    };
+    if let Err(error) = crate::vfs::mount_root(bootfs) {
+        fatal("root filesystem mount failed", error);
+    }
+
     interrupts::init();
     #[cfg(feature = "input-smoke")]
     crate::input_smoke::ready();
