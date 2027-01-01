@@ -5,6 +5,8 @@ use x86_64::instructions::port::Port;
 
 #[cfg(feature = "task-smoke")]
 static FIRST_ID: spin::Once<crate::task::TaskId> = spin::Once::new();
+#[cfg(feature = "task-smoke")]
+static SECOND_ID: spin::Once<crate::task::TaskId> = spin::Once::new();
 
 pub(crate) struct DebugConsole;
 
@@ -72,6 +74,15 @@ fn first() {
         return;
     }
     marker("TASK:A4\n");
+    let Some(second) = SECOND_ID.get() else {
+        marker("TASK:FAIL\n");
+        return;
+    };
+    if crate::task::join(*second).is_err() {
+        marker("TASK:FAIL\n");
+        return;
+    }
+    marker("TASK:A5\n");
 }
 
 #[cfg(feature = "task-smoke")]
@@ -96,6 +107,9 @@ fn second() {
         return;
     }
     marker("TASK:B3\n");
+    if crate::task::yield_now().is_err() {
+        marker("TASK:FAIL\n");
+    }
 }
 
 #[cfg(feature = "task-smoke")]
@@ -112,6 +126,7 @@ pub(crate) fn tasks() {
         return;
     };
     FIRST_ID.call_once(|| first);
+    SECOND_ID.call_once(|| second);
     let deadline = crate::timer::ticks().saturating_add(2000);
     loop {
         if task::run_ready(crate::timer::ticks(), 1).is_err() {

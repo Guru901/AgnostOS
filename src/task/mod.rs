@@ -63,6 +63,10 @@ pub enum TaskState {
     },
     /// Waiting for [`Scheduler::wake`]; the tick clock does not resume it.
     Blocked,
+    /// Waiting for another task to finish or be cancelled.
+    Joining {
+        target: TaskId,
+    },
     Finished,
     Cancelled,
 }
@@ -76,6 +80,8 @@ pub enum TaskAction {
     SleepUntil(u64),
     /// Block until another subsystem explicitly wakes this task.
     Block,
+    /// Wait for the specified task to terminate.
+    Join(TaskId),
     /// Remove this task from future scheduling.
     Exit,
 }
@@ -143,6 +149,22 @@ pub fn block() -> Result<(), SchedulerError> {
     suspend(TaskAction::Block)
 }
 
+/// Wait for another task to finish. Returns an error if it was cancelled,
+/// the ID is invalid, or the wait would create a cycle. Call from a task.
+pub fn join(target: TaskId) -> Result<(), SchedulerError> {
+    if with_scheduler(|scheduler| scheduler.join_status(target))? {
+        return Ok(());
+    }
+    suspend(TaskAction::Join(target))?;
+    with_scheduler(|scheduler| {
+        let current = scheduler.current.ok_or(SchedulerError::NotInTask)?;
+        let task = scheduler.tasks[current.index]
+            .as_mut()
+            .ok_or(SchedulerError::InvalidTask)?;
+        task.join_result.take().ok_or(SchedulerError::InvalidTask)?
+    })
+}
+
 #[cfg(target_os = "uefi")]
 fn suspend(action: TaskAction) -> Result<(), SchedulerError> {
     let active = ACTIVE.load(Ordering::Acquire);
@@ -170,6 +192,8 @@ pub enum SchedulerError {
     InvalidTask,
     TaskNotFinished,
     NotInTask,
+    TaskCancelled,
+    JoinDeadlock,
     Busy,
     Unsupported,
 }
@@ -181,6 +205,8 @@ impl fmt::Display for SchedulerError {
             Self::InvalidTask => "invalid task identifier",
             Self::TaskNotFinished => "task has not finished",
             Self::NotInTask => "no task is running",
+            Self::TaskCancelled => "joined task was cancelled",
+            Self::JoinDeadlock => "joining would create a task wait cycle",
             Self::Busy => "a task is already running",
             Self::Unsupported => "stackful tasks require the kernel target",
         })
@@ -192,6 +218,7 @@ impl fmt::Display for SchedulerError {
 struct Task {
     entry: Entry,
     state: TaskState,
+    join_result: Option<Result<(), SchedulerError>>,
 }
 
 /// Counts of tasks in each [`TaskState`].
@@ -269,6 +296,7 @@ impl Scheduler {
         *slot = Some(Task {
             entry,
             state: TaskState::Ready,
+            join_result: None,
         });
         self.stacks[index] = Some(TaskStack::new());
         self.contexts[index] = Some(Box::new(UnsafeCell::new(TaskContext::new())));
@@ -301,6 +329,36 @@ impl Scheduler {
         Ok(())
     }
 
+    // Returns true when the target has already finished.
+    fn join_status(&self, target: TaskId) -> Result<bool, SchedulerError> {
+        let current = self.current.ok_or(SchedulerError::NotInTask)?;
+        let mut cursor = target;
+        for _ in 0..MAX_TASKS {
+            if cursor == current {
+                return Err(SchedulerError::JoinDeadlock);
+            }
+            let task = self
+                .valid_task(cursor)?
+                .ok_or(SchedulerError::InvalidTask)?;
+            match task.state {
+                TaskState::Finished => return Ok(true),
+                TaskState::Cancelled => return Err(SchedulerError::TaskCancelled),
+                TaskState::Joining { target } => cursor = target,
+                _ => return Ok(false),
+            }
+        }
+        Err(SchedulerError::JoinDeadlock)
+    }
+
+    fn notify_joiners(&mut self, target: TaskId, result: Result<(), SchedulerError>) {
+        for task in self.tasks.iter_mut().flatten() {
+            if task.state == (TaskState::Joining { target }) {
+                task.join_result = Some(result);
+                task.state = TaskState::Ready;
+            }
+        }
+    }
+
     /// Cancels a task that has not already terminated.
     pub fn cancel(&mut self, task: TaskId) -> Result<(), SchedulerError> {
         let task_slot = self.valid_task(task)?.ok_or(SchedulerError::InvalidTask)?;
@@ -312,6 +370,7 @@ impl Scheduler {
                 return Err(SchedulerError::InvalidTask);
             };
             task_slot.state = TaskState::Cancelled;
+            self.notify_joiners(task, Err(SchedulerError::TaskCancelled));
         }
         Ok(())
     }
@@ -420,6 +479,10 @@ impl Scheduler {
         if self.current != Some(dispatch.id) {
             return Err(SchedulerError::InvalidTask);
         }
+        let join_status = match action {
+            TaskAction::Join(target) => Some(self.join_status(target)),
+            _ => None,
+        };
         let task = self.tasks[dispatch.id.index]
             .as_mut()
             .ok_or(SchedulerError::InvalidTask)?;
@@ -431,8 +494,23 @@ impl Scheduler {
             TaskAction::SleepUntil(until) if until <= now => TaskState::Ready,
             TaskAction::SleepUntil(until) => TaskState::Sleeping { until },
             TaskAction::Block => TaskState::Blocked,
+            TaskAction::Join(target) => match join_status {
+                Some(Ok(false)) => TaskState::Joining { target },
+                Some(Ok(true)) => {
+                    task.join_result = Some(Ok(()));
+                    TaskState::Ready
+                }
+                Some(Err(error)) => {
+                    task.join_result = Some(Err(error));
+                    TaskState::Ready
+                }
+                None => return Err(SchedulerError::InvalidTask),
+            },
             TaskAction::Exit => TaskState::Finished,
         };
+        if action == TaskAction::Exit {
+            self.notify_joiners(dispatch.id, Ok(()));
+        }
         self.current = None;
         self.next = (dispatch.id.index + 1) % MAX_TASKS;
         Ok(())
@@ -469,7 +547,7 @@ impl Scheduler {
             match task.state {
                 TaskState::Ready => stats.ready += 1,
                 TaskState::Sleeping { .. } => stats.sleeping += 1,
-                TaskState::Blocked => stats.blocked += 1,
+                TaskState::Blocked | TaskState::Joining { .. } => stats.blocked += 1,
                 TaskState::Running => stats.running += 1,
                 TaskState::Finished => stats.finished += 1,
                 TaskState::Cancelled => stats.cancelled += 1,
@@ -600,6 +678,63 @@ mod tests {
         scheduler.finish(&dispatch, TaskAction::Yield, 0).unwrap();
         assert_eq!(scheduler.state(task), Some(TaskState::Ready));
         assert!(scheduler.context(task).is_some());
+    }
+
+    #[test]
+    fn joiners_wake_on_completion_even_after_reap() {
+        let mut scheduler = Scheduler::new();
+        let waiter = scheduler.spawn(yielding_task).unwrap();
+        let target = scheduler.spawn(exiting_task).unwrap();
+        let dispatch = scheduler.prepare(0).unwrap().unwrap();
+        assert_eq!(
+            scheduler.join_status(waiter),
+            Err(SchedulerError::JoinDeadlock)
+        );
+        assert_eq!(scheduler.join_status(target), Ok(false));
+        scheduler
+            .finish(&dispatch, TaskAction::Join(target), 0)
+            .unwrap();
+        assert_eq!(scheduler.state(waiter), Some(TaskState::Joining { target }));
+        let dispatch = scheduler.prepare(0).unwrap().unwrap();
+        assert_eq!(dispatch.id, target);
+        scheduler.finish(&dispatch, TaskAction::Exit, 0).unwrap();
+        scheduler.reap(target).unwrap();
+        assert_eq!(scheduler.state(waiter), Some(TaskState::Ready));
+        assert_eq!(
+            scheduler.tasks[waiter.index].unwrap().join_result,
+            Some(Ok(()))
+        );
+    }
+
+    #[test]
+    fn joiners_receive_cancellation_and_reject_cycles_and_invalid_ids() {
+        let mut scheduler = Scheduler::new();
+        let first = scheduler.spawn(yielding_task).unwrap();
+        let second = scheduler.spawn(yielding_task).unwrap();
+        let dispatch = scheduler.prepare(0).unwrap().unwrap();
+        scheduler
+            .finish(&dispatch, TaskAction::Join(second), 0)
+            .unwrap();
+        let dispatch = scheduler.prepare(0).unwrap().unwrap();
+        assert_eq!(dispatch.id, second);
+        assert_eq!(
+            scheduler.join_status(first),
+            Err(SchedulerError::JoinDeadlock)
+        );
+        scheduler.finish(&dispatch, TaskAction::Yield, 0).unwrap();
+        scheduler.cancel(second).unwrap();
+        scheduler.reap(second).unwrap();
+        assert_eq!(scheduler.state(first), Some(TaskState::Ready));
+        assert_eq!(
+            scheduler.tasks[first.index].unwrap().join_result,
+            Some(Err(SchedulerError::TaskCancelled))
+        );
+        let dispatch = scheduler.prepare(0).unwrap().unwrap();
+        assert_eq!(
+            scheduler.join_status(second),
+            Err(SchedulerError::InvalidTask)
+        );
+        scheduler.finish(&dispatch, TaskAction::Yield, 0).unwrap();
     }
 
     #[test]

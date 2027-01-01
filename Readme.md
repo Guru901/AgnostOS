@@ -188,3 +188,8 @@ must be called outside that closure.
 Run `python3 scripts/qemu-milestone-smoke.py` to verify bootfs commands,
 stackful yields, timer wakeups, and task completion in QEMU. Pass
 `--no-mouse` to exercise the kernel without the mouse feature.
+
+
+Tasks can call `task::join(id)` to wait for another task to finish. Joining a
+cancelled task returns `TaskCancelled`. Invalid IDs and wait cycles return
+errors. Joining leaves the target available for explicit reaping.
