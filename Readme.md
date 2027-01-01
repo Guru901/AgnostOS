@@ -181,8 +181,9 @@ On the UEFI kernel, `Scheduler::spawn_stackful` runs a function on its own
 heap-backed stack. It may call `task::yield_now()`, `task::sleep_until(tick)`
 or `task::block()` and later resume with its local variables intact. Returning
 from the function finishes the task. The scheduler can wake blocked tasks and
-reap finished ones. Scheduling is cooperative and single-core. Tasks must
-never acquire the global scheduler lock during dispatch.
+reap finished ones. Scheduling is cooperative and single-core. Tasks can use
+`task::with_scheduler` for short scheduler operations while running. Dispatch
+must be called outside that closure.
 
 Run `python3 scripts/qemu-milestone-smoke.py` to verify bootfs commands,
 stackful yields, timer wakeups, and task completion in QEMU. Pass

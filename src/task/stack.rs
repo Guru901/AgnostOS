@@ -1,28 +1,32 @@
 //! Heap-backed stacks whose addresses remain stable while tasks are suspended.
 
 use crate::globals::task::{STACK_FRAME_WORDS, TASK_STACK_SIZE};
-use alloc::{boxed::Box, vec};
+use alloc::{boxed::Box, vec::Vec};
+use core::cell::UnsafeCell;
 
 pub struct TaskStack {
-    bytes: Box<[u8]>,
+    bytes: Box<[UnsafeCell<u8>]>,
 }
 
 impl TaskStack {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            bytes: vec![0; TASK_STACK_SIZE].into_boxed_slice(),
+            bytes: (0..TASK_STACK_SIZE)
+                .map(|_| UnsafeCell::new(0))
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
         }
     }
 
     #[must_use]
     pub fn top(&self) -> usize {
-        (self.bytes.as_ptr() as usize + self.bytes.len()) & !15
+        (UnsafeCell::raw_get(self.bytes.as_ptr()) as usize + self.bytes.len()) & !15
     }
 
     /// Build the initial frame with SysV function-entry stack alignment.
     pub fn initialize_frame(&mut self, context: &super::context::TaskContext) -> usize {
-        let end = self.bytes.as_mut_ptr() as usize + self.bytes.len();
+        let end = UnsafeCell::raw_get(self.bytes.as_ptr()) as usize + self.bytes.len();
         let stack_pointer = (end & !15) - (STACK_FRAME_WORDS + 1) * core::mem::size_of::<usize>();
         let frame = [
             context.rbx,
