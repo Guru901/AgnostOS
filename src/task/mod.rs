@@ -29,7 +29,12 @@ use stack::TaskStack;
 static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 
 /// Runs `f` with exclusive access to the kernel scheduler.
-/// Do not dispatch, yield, sleep, or block from inside this closure.
+///
+/// Do not dispatch, yield, or block from inside this closure. The closure must
+/// also leave the `Scheduler` value in place. In particular, it must not use
+/// `core::mem::replace`, `core::mem::swap`, or equivalent operations to move
+/// or replace the value. A running task's [`Dispatch`] keeps raw pointers to
+/// its boxed context and stack in this scheduler until dispatch finishes.
 #[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
 pub fn with_scheduler<F, R>(f: F) -> R
 where
