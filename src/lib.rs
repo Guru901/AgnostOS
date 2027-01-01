@@ -195,6 +195,13 @@ pub mod mouse;
 )]
 pub mod shell;
 
+/// Kernel runtime loop that dispatches tasks and polls kernel services.
+#[cfg_attr(
+    feature = "profiling",
+    agnostos_profile_macro::profiled_module("src/runtime.rs")
+)]
+pub mod runtime;
+
 /// Shell command parse-and-dispatch table.
 #[cfg_attr(
     feature = "profiling",
