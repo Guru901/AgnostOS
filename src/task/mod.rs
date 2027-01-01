@@ -4,9 +4,10 @@
 //! can use short [`TaskAction`] callbacks or stackful entry functions.
 //! Dispatch is cooperative and currently limited to one CPU.
 
-use core::fmt;
+use alloc::boxed::Box;
 #[cfg(target_os = "uefi")]
 use core::sync::atomic::{AtomicPtr, Ordering};
+use core::{cell::UnsafeCell, fmt};
 
 #[cfg_attr(
     feature = "profiling",
@@ -28,8 +29,7 @@ use stack::TaskStack;
 static SCHEDULER: Mutex<Scheduler> = Mutex::new(Scheduler::new());
 
 /// Runs `f` with exclusive access to the kernel scheduler.
-/// The lock remains held during dispatch. Tasks must not call this function
-/// or otherwise acquire the scheduler lock before yielding.
+/// Do not dispatch, yield, sleep, or block from inside this closure.
 #[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
 pub fn with_scheduler<F, R>(f: F) -> R
 where
@@ -129,7 +129,6 @@ extern "sysv64" fn task_trampoline() -> ! {
 }
 
 /// Yield the current stackful task while preserving its local variables.
-/// Tasks must not acquire the global scheduler lock during dispatch.
 pub fn yield_now() -> Result<(), SchedulerError> {
     suspend(TaskAction::Yield)
 }
@@ -221,11 +220,11 @@ impl SchedulerStats {
     }
 }
 
-/// A bounded, allocation-free cooperative scheduler.
+/// A bounded cooperative scheduler with heap-backed task stacks and contexts.
 pub struct Scheduler {
     tasks: [Option<Task>; MAX_TASKS],
     stacks: [Option<TaskStack>; MAX_TASKS],
-    contexts: [TaskContext; MAX_TASKS],
+    contexts: [Option<Box<UnsafeCell<TaskContext>>>; MAX_TASKS],
     generations: [u32; MAX_TASKS],
     current: Option<TaskId>,
     next: usize,
@@ -238,7 +237,7 @@ impl Scheduler {
         Self {
             tasks: [None; MAX_TASKS],
             stacks: [const { None }; MAX_TASKS],
-            contexts: [TaskContext::new(); MAX_TASKS],
+            contexts: [const { None }; MAX_TASKS],
             generations: [0; MAX_TASKS],
             current: None,
             next: 0,
@@ -272,6 +271,7 @@ impl Scheduler {
             state: TaskState::Ready,
         });
         self.stacks[index] = Some(TaskStack::new());
+        self.contexts[index] = Some(Box::new(UnsafeCell::new(TaskContext::new())));
         self.generations[index] = self.generations[index].wrapping_add(1).max(1);
         Ok(TaskId {
             index,
@@ -304,6 +304,9 @@ impl Scheduler {
     /// Cancels a task that has not already terminated.
     pub fn cancel(&mut self, task: TaskId) -> Result<(), SchedulerError> {
         let task_slot = self.valid_task(task)?.ok_or(SchedulerError::InvalidTask)?;
+        if task_slot.state == TaskState::Running {
+            return Err(SchedulerError::Busy);
+        }
         if !matches!(task_slot.state, TaskState::Finished | TaskState::Cancelled) {
             let Some(task_slot) = self.tasks[task.index].as_mut() else {
                 return Err(SchedulerError::InvalidTask);
@@ -320,22 +323,29 @@ impl Scheduler {
             return Err(SchedulerError::TaskNotFinished);
         }
         self.tasks[task.index] = None;
-        self.contexts[task.index] = TaskContext::new();
+        self.contexts[task.index] = None;
         self.stacks[task.index] = None;
         Ok(())
     }
 
-    /// Saved CPU context for a task. Task stacks have stable heap addresses.
+    /// Snapshot a context only when the task is not running.
     #[must_use]
-    pub fn context(&self, task: TaskId) -> Option<&TaskContext> {
-        self.valid_task(task).ok()??;
-        self.contexts.get(task.index)
+    pub fn context(&self, task: TaskId) -> Option<TaskContext> {
+        if self.state(task)? == TaskState::Running {
+            return None;
+        }
+        let cell = self.contexts.get(task.index)?.as_ref()?;
+        // SAFETY: a non-running context cannot be switched while this scheduler
+        // is borrowed. The scheduler lock protects access to the slot.
+        Some(unsafe { *cell.get() })
     }
 
-    /// Returns the stack owned by a task.
+    /// Returns the stack of a non-running task.
     #[must_use]
     pub fn stack(&self, task: TaskId) -> Option<&TaskStack> {
-        self.valid_task(task).ok()??;
+        if self.state(task)? == TaskState::Running {
+            return None;
+        }
         self.stacks.get(task.index)?.as_ref()
     }
 
@@ -360,73 +370,62 @@ impl Scheduler {
         })
     }
 
-    /// Runs at most one ready task and returns its identifier.
-    ///
-    /// The task is marked running before its entry is called. The returned
-    /// [`TaskAction`] is the only way it leaves Running.
-    #[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
-    pub fn run_next(&mut self, now: u64) -> Result<Option<TaskId>, SchedulerError> {
+    /// Select a task while holding the scheduler lock. Its context and stack
+    /// stay allocated until dispatch finishes, even if another task uses the
+    /// scheduler in the meantime.
+    fn prepare(&mut self, now: u64) -> Result<Option<Dispatch>, SchedulerError> {
+        if self.current.is_some() {
+            return Err(SchedulerError::Busy);
+        }
         self.wake_expired(now);
         let Some(index) = self.find_next_ready() else {
             return Ok(None);
         };
-        let task_id = TaskId {
+        let id = TaskId {
             index,
             generation: self.generations[index],
-        };
-        self.current = Some(task_id);
-        let entry = {
-            let task = self.tasks[index]
-                .as_mut()
-                .ok_or(SchedulerError::InvalidTask)?;
-            task.state = TaskState::Running;
-            task.entry
-        };
-
-        #[cfg(target_os = "uefi")]
-        let action = {
-            if !ACTIVE.load(Ordering::Acquire).is_null() {
-                self.current = None;
-                self.tasks[index]
-                    .as_mut()
-                    .ok_or(SchedulerError::InvalidTask)?
-                    .state = TaskState::Ready;
-                return Err(SchedulerError::Busy);
-            }
-            if self.contexts[index].stack_pointer == 0 {
-                let stack = self.stacks[index]
-                    .as_mut()
-                    .ok_or(SchedulerError::InvalidTask)?;
-                self.contexts[index].stack_pointer = stack.initialize_frame(&self.contexts[index]);
-            }
-            let mut scheduler_context = TaskContext::new();
-            let task_context = core::ptr::addr_of_mut!(self.contexts[index]);
-            let mut active = Active {
-                scheduler: &mut scheduler_context,
-                task: task_context,
-                entry,
-                action: TaskAction::Yield,
-            };
-            ACTIVE.store(&mut active, Ordering::Release);
-            // SAFETY: the stack is heap-backed and remains alive until reaping.
-            // ACTIVE is cleared after returning to this dispatcher.
-            unsafe {
-                context::switch(&mut scheduler_context, task_context);
-            }
-            ACTIVE.store(core::ptr::null_mut(), Ordering::Release);
-            active.action
-        };
-        #[cfg(not(target_os = "uefi"))]
-        let action = match entry {
-            Entry::Step(step) => step(),
-            Entry::Stackful(task) => {
-                let _ = task;
-                return Err(SchedulerError::Unsupported);
-            }
         };
         let task = self.tasks[index]
             .as_mut()
             .ok_or(SchedulerError::InvalidTask)?;
+        let cell = self.contexts[index]
+            .as_ref()
+            .ok_or(SchedulerError::InvalidTask)?;
+        let context = cell.get();
+        #[cfg(target_os = "uefi")]
+        // SAFETY: this ready task is not executing and the scheduler is locked.
+        unsafe {
+            if (*context).stack_pointer == 0 {
+                let stack = self.stacks[index]
+                    .as_mut()
+                    .ok_or(SchedulerError::InvalidTask)?;
+                (*context).stack_pointer = stack.initialize_frame(&*context);
+            }
+        }
+        task.state = TaskState::Running;
+        self.current = Some(id);
+        Ok(Some(Dispatch {
+            id,
+            entry: task.entry,
+            context,
+        }))
+    }
+
+    fn finish(
+        &mut self,
+        dispatch: &Dispatch,
+        action: TaskAction,
+        now: u64,
+    ) -> Result<(), SchedulerError> {
+        if self.current != Some(dispatch.id) {
+            return Err(SchedulerError::InvalidTask);
+        }
+        let task = self.tasks[dispatch.id.index]
+            .as_mut()
+            .ok_or(SchedulerError::InvalidTask)?;
+        if task.state != TaskState::Running {
+            return Err(SchedulerError::InvalidTask);
+        }
         task.state = match action {
             TaskAction::Yield => TaskState::Ready,
             TaskAction::SleepUntil(until) if until <= now => TaskState::Ready,
@@ -435,23 +434,30 @@ impl Scheduler {
             TaskAction::Exit => TaskState::Finished,
         };
         self.current = None;
-        self.next = (index + 1) % MAX_TASKS;
-        Ok(Some(task_id))
+        self.next = (dispatch.id.index + 1) % MAX_TASKS;
+        Ok(())
     }
 
-    /// Runs ready tasks until the scheduler is idle or `budget` dispatches
-    /// have completed. A finite budget prevents a task that continually yields
-    /// from starving the kernel's other work.
-    #[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
-    pub fn run_ready(&mut self, now: u64, budget: usize) -> Result<usize, SchedulerError> {
-        let mut dispatched = 0;
-        while dispatched < budget {
-            if self.run_next(now)?.is_none() {
-                break;
-            }
-            dispatched += 1;
+    #[cfg(test)]
+    fn run_next(&mut self, now: u64) -> Result<Option<TaskId>, SchedulerError> {
+        let Some(dispatch) = self.prepare(now)? else {
+            return Ok(None);
+        };
+        let action = match dispatch.entry {
+            Entry::Step(step) => step(),
+            Entry::Stackful(_) => return Err(SchedulerError::Unsupported),
+        };
+        self.finish(&dispatch, action, now)?;
+        Ok(Some(dispatch.id))
+    }
+
+    #[cfg(test)]
+    fn run_ready(&mut self, now: u64, budget: usize) -> Result<usize, SchedulerError> {
+        let mut count = 0;
+        while count < budget && self.run_next(now)?.is_some() {
+            count += 1;
         }
-        Ok(dispatched)
+        Ok(count)
     }
 
     /// Occupancy counters for the live slots.
@@ -486,6 +492,75 @@ impl Scheduler {
     }
 }
 
+/// A prepared task owns no scheduler borrow. The running state prevents its
+/// context or stack from being reclaimed while dispatch is in progress.
+struct Dispatch {
+    id: TaskId,
+    entry: Entry,
+    context: *mut TaskContext,
+}
+
+#[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
+fn execute(dispatch: &Dispatch) -> Result<TaskAction, SchedulerError> {
+    #[cfg(target_os = "uefi")]
+    {
+        if !ACTIVE.load(Ordering::Acquire).is_null() {
+            return Err(SchedulerError::Busy);
+        }
+        let mut scheduler_context = TaskContext::new();
+        let mut active = Active {
+            scheduler: &mut scheduler_context,
+            task: dispatch.context,
+            entry: dispatch.entry,
+            action: TaskAction::Yield,
+        };
+        ACTIVE.store(&mut active, Ordering::Release);
+        // SAFETY: the running state keeps the boxed context and stack alive.
+        // No scheduler borrow or lock is held while the task executes.
+        unsafe {
+            context::switch(&mut scheduler_context, dispatch.context);
+        }
+        ACTIVE.store(core::ptr::null_mut(), Ordering::Release);
+        Ok(active.action)
+    }
+    #[cfg(not(target_os = "uefi"))]
+    {
+        let _ = dispatch.context;
+        match dispatch.entry {
+            Entry::Step(step) => Ok(step()),
+            Entry::Stackful(task) => {
+                let _ = task;
+                Err(SchedulerError::Unsupported)
+            }
+        }
+    }
+}
+
+/// Dispatch one kernel task without holding the scheduler lock across execution.
+#[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
+pub fn run_next(now: u64) -> Result<Option<TaskId>, SchedulerError> {
+    let Some(dispatch) = with_scheduler(|scheduler| scheduler.prepare(now))? else {
+        return Ok(None);
+    };
+    let result = execute(&dispatch);
+    let action = result.as_ref().copied().unwrap_or(TaskAction::Yield);
+    with_scheduler(|scheduler| {
+        scheduler.finish(&dispatch, action, crate::timer::ticks().max(now))
+    })?;
+    result?;
+    Ok(Some(dispatch.id))
+}
+
+/// Dispatch up to `budget` tasks, releasing the lock between each dispatch.
+#[cfg_attr(feature = "profiling", agnostos_profile_macro::not_profiled)]
+pub fn run_ready(now: u64, budget: usize) -> Result<usize, SchedulerError> {
+    let mut count = 0;
+    while count < budget && run_next(now)?.is_some() {
+        count += 1;
+    }
+    Ok(count)
+}
+
 impl Default for Scheduler {
     fn default() -> Self {
         Self::new()
@@ -508,6 +583,23 @@ mod tests {
     fn second_task() -> TaskAction {
         SECOND_RUNS.fetch_add(1, Ordering::Relaxed);
         TaskAction::Yield
+    }
+
+    #[test]
+    fn running_task_cannot_be_reclaimed_or_inspected() {
+        let mut scheduler = Scheduler::new();
+        let task = scheduler.spawn(first_task).unwrap();
+        let dispatch = scheduler.prepare(0).unwrap().unwrap();
+        assert_eq!(scheduler.current(), Some(task));
+        assert_eq!(scheduler.state(task), Some(TaskState::Running));
+        assert_eq!(scheduler.cancel(task), Err(SchedulerError::Busy));
+        assert_eq!(scheduler.reap(task), Err(SchedulerError::TaskNotFinished));
+        assert!(scheduler.context(task).is_none());
+        assert!(scheduler.stack(task).is_none());
+        assert!(matches!(scheduler.prepare(0), Err(SchedulerError::Busy)));
+        scheduler.finish(&dispatch, TaskAction::Yield, 0).unwrap();
+        assert_eq!(scheduler.state(task), Some(TaskState::Ready));
+        assert!(scheduler.context(task).is_some());
     }
 
     #[test]

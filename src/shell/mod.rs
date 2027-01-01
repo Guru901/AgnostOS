@@ -73,12 +73,9 @@ pub fn init() -> ! {
 
         let now = ticks();
 
-        crate::task::with_scheduler(|scheduler| {
-            if let Err(e) = scheduler.run_ready(now, crate::globals::task::TASK_BUDGET) {
-                // just for now.. make it better later.
-                kprintln!("{e}");
-            }
-        });
+        if let Err(error) = crate::task::run_ready(now, crate::globals::task::TASK_BUDGET) {
+            kprintln!("{error}");
+        }
 
         if now.is_multiple_of(100) {
             let keyboard_dropped = KEYBOARD_DROPPED.swap(0, Ordering::Relaxed);
