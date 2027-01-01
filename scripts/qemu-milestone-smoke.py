@@ -29,7 +29,7 @@ def check_trace(trace):
             raise RuntimeError(f"{label} produced unexpected output: {section!r}")
     if "TASK:FAIL" in trace:
         raise RuntimeError(f"task smoke test failed: {trace}")
-    markers = ["TASK:A1", "TASK:B1", "TASK:A2", "TASK:B2", "TASK:A3", "TASK:B3", "TASK:A4", "TASK:PASS"]
+    markers = ["TASK:A1", "TASK:B1", "TASK:A2", "TASK:B2", "TASK:A3", "TASK:B3", "TASK:A4", "TASK:A5", "TASK:PASS"]
     position = 0
     for marker in markers:
         index = trace.find(marker, position)
