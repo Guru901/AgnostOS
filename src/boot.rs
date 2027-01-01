@@ -5,13 +5,11 @@
 //! sequence here makes its ordering explicit and gives future subsystems one
 //! place to add initialization dependencies.
 
-#[cfg(not(any(feature = "fault-smoke", feature = "paging-smoke")))]
-use crate::shell;
 use crate::{allocator, console, graphics::Framebuffer, interrupts, paging, uefi_graphics};
 use uefi::Status;
 use uefi::{boot, proto::loaded_image::LoadedImage};
 
-/// Initializes the UEFI-facing parts of the kernel and enters the shell.
+/// Initializes the UEFI-facing parts of the kernel and enters the runtime.
 ///
 /// Order matters: GOP and console first, then ExitBootServices + heap, then
 /// paging, then the IDT. Device IRQs stay masked until [`interrupts::enable_runtime`].
@@ -100,7 +98,7 @@ pub fn initialize() -> Status {
         crate::fault_smoke::trigger();
     }
     #[cfg(not(any(feature = "fault-smoke", feature = "paging-smoke")))]
-    shell::init()
+    crate::runtime::run()
 }
 
 fn fatal(message: &str, detail: impl core::fmt::Debug) -> ! {
